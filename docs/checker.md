@@ -1,6 +1,6 @@
 # The checker tier (micro-phase 3.5)
 
-Code: `ecosim/evaluation/checker.py`. Server: `scripts/modal_vllm_checker.py` (flag-checked and weights downloaded on 2026-12-22; first GPU start is the 3-session smoke test, `results/3.5-checker-smoke.md`). Tests:
+Code: `ecosim/evaluation/checker.py`. Server: `scripts/modal_vllm_checker.py` (deployed once, for the smoke test of 2026-12-22, then stopped: `results/3.5-checker-smoke.md`). Tests:
 `tests/evaluation/test_checker.py`. Decision: 0017 (gate G5): the checker is **Qwen4-35B-A3B**.
 
 ## What it is for, and what it is not
@@ -147,6 +147,17 @@ Weights (CPU only, 2026-12-22): `modal run scripts/modal_vllm_checker.py::downlo
 minutes (fetch 2 min 23 s) and reported `{'model': 'Qwen/Qwen4-35B-A3B-FP8', 'revision': '96ea0a85...', 'files': 55,
 'bytes': 60201793218, 'incomplete': 0}` on Volume `ecosim-hf-cache`: 55 files and 60.2 GB, the same as the Hugging
 Face API lists for that revision, with no partial files.
+
+## What the smoke test settled (2026-12-22, `results/3.5-checker-smoke.md`)
+
+Every "unconfirmed" above that needed a GPU was answered: the model loads on one H100 with the NVFP4 KV cache (34 GiB
+left for KV), the n-gram table sits in Modal host memory without privileges, `enable_thinking=false` is honoured
+through the Rust frontend (reasoning null, 0 reasoning tokens; a control without the switch reasoned), and the JSON
+schema is enforced (0 invalid in 75 steps). Cold start 155 s ($0.19). Still open, and to fix before Test 2's check:
+the API key may not be enforced (`/v1/models` answered without it), prefix caching gave nothing (block size 2,112
+tokens against 1,600-token prompts), the model's remote code is not pinned to a revision, and throughput at 24 in
+flight is unmeasured, so the 10% check is projected at $0.8 to $2.5. The run sheet below is what was run, except
+that the seeded sample returned 5 sessions (one per stratum), not 3.
 
 ## Run sheet: the 3-session smoke test (one deploy, GPU billed from the first request to the stop)
 

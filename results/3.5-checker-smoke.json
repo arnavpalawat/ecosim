@@ -1,0 +1,114 @@
+{
+  "label": "Descriptive only (pre-registration section 5): the checker tier reports agreement between the crowd model and a stronger model. It cannot override the go/no-go.",
+  "checker_model": "Qwen/Qwen4-35B-A3B-FP8",
+  "crowd_model": "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8",
+  "sample": {
+    "mode": "steps",
+    "pool": "results/dev/shopper-memory-run2.jsonl (1 files)",
+    "frac": 0.15,
+    "seed": 0,
+    "population": 20,
+    "excluded_relabelled": 0,
+    "sampled": 5,
+    "by_version": {
+      "A": 5
+    }
+  },
+  "steps": {
+    "all": {
+      "sessions": 5,
+      "sessions_with_steps": 5,
+      "steps": 75,
+      "type_agreement": {
+        "k": 41,
+        "n": 75,
+        "rate": 0.5466666666666666,
+        "ci95": [
+          0.4074074074074074,
+          0.7121212121212122
+        ]
+      },
+      "exact_agreement": {
+        "k": 16,
+        "n": 75,
+        "rate": 0.21333333333333335,
+        "ci95": [
+          0.15463917525773196,
+          0.32075471698113206
+        ]
+      },
+      "kappa_metric_type": {
+        "value": 0.3232484076433121,
+        "ci95": [
+          0.20184866723989683,
+          0.5409836065573771
+        ]
+      },
+      "checker_invalid": 0,
+      "excluded_crowd_failed_steps": 0,
+      "copied_prefix_steps_not_asked": 0,
+      "replay_mismatches": []
+    },
+    "A": {
+      "sessions": 5,
+      "sessions_with_steps": 5,
+      "steps": 75,
+      "type_agreement": {
+        "k": 41,
+        "n": 75,
+        "rate": 0.5466666666666666,
+        "ci95": [
+          0.4074074074074074,
+          0.7121212121212122
+        ]
+      },
+      "exact_agreement": {
+        "k": 16,
+        "n": 75,
+        "rate": 0.21333333333333335,
+        "ci95": [
+          0.15463917525773196,
+          0.32075471698113206
+        ]
+      },
+      "kappa_metric_type": {
+        "value": 0.3232484076433121,
+        "ci95": [
+          0.20184866723989683,
+          0.5409836065573771
+        ]
+      },
+      "checker_invalid": 0,
+      "excluded_crowd_failed_steps": 0,
+      "copied_prefix_steps_not_asked": 0,
+      "replay_mismatches": []
+    }
+  },
+  "outcomes": null,
+  "stopped": null,
+  "failed": [],
+  "cost": {
+    "usd": 0.24714213396001405,
+    "usd_per_step": 0.0032952284528001874,
+    "checker_calls": 75,
+    "checked_steps": 75,
+    "step_mode": {
+      "usd": 0.02154,
+      "steps": 75,
+      "wall_seconds": 50.08543970901519,
+      "usd_per_step": 0.0002872
+    },
+    "allocation": "reserve",
+    "cold_start": {
+      "seconds": 157.231,
+      "usd": 0.187419352
+    },
+    "basis": "GPU seconds x rate (the meter's GPU clock, plus the stated cold-start seconds)",
+    "token_usd": 0.02154,
+    "gpu": {
+      "seconds": 50.10300500001176,
+      "usd_per_second": 0.001192,
+      "usd": 0.05972278196001403
+    }
+  }
+}
