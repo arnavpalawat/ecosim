@@ -1,10 +1,12 @@
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from ecosim.infrastructure.llm_client import Client, Config, LLMConfigError, LLMOutputError, LLMRequestError, Usage, validate
+from ecosim.infrastructure.llm_client import (Client, Config, LLMConfigError, LLMDeadlineError, LLMOutputError, LLMRequestError, Usage,
+                                              stable_hash, validate)
 
 SCHEMA = {"type": "object", "required": ["action", "n"],
           "properties": {"action": {"type": "string", "enum": ["click", "leave"]}, "n": {"type": "integer"}}}
@@ -199,3 +201,45 @@ def test_extra_body_from_env():
         with pytest.raises(LLMConfigError) as ei:
             Config.from_env({**env, "ECOSIM_LLM_EXTRA_BODY": bad})
         assert bad not in str(ei.value)
+
+def test_the_invalid_json_retry_uses_a_different_seed(fake):
+    f = fake([(200, "{not json"), (200, '{"action":"leave","n":2}')])
+    client(f).complete([], SCHEMA, max_tokens=5, seed=42)
+    first, second = f.requests[0][1], f.requests[1][1]
+    assert first["seed"] == 42 and second["seed"] == stable_hash(42, "retry", 2) != 42
+    assert second["temperature"] >= 0.3
+    # without a seed nothing is invented
+    f2 = fake([(200, "{not json"), (200, '{"action":"leave","n":2}')])
+    client(f2).complete([], SCHEMA, max_tokens=5)
+    assert "seed" not in f2.requests[1][1]
+
+
+def test_an_output_error_carries_the_usage_of_both_attempts(fake):
+    f = fake([(200, "{not json"), (200, '{"action":"click"}')])
+    with pytest.raises(LLMOutputError) as e:
+        client(f).complete([], SCHEMA, max_tokens=5, seed=1)
+    u = e.value.usage
+    assert (u.prompt_tokens, u.cached_tokens, u.completion_tokens, u.attempts) == (200, 128, 14, 2)
+
+
+def test_a_request_error_after_a_billed_attempt_carries_its_usage(fake):
+    f = fake([(200, "{not json"), (400, "")])
+    with pytest.raises(LLMRequestError) as e:
+        client(f).complete([], SCHEMA, max_tokens=5)
+    assert e.value.usage.prompt_tokens == 100 and e.value.usage.attempts == 1
+    f2 = fake([(400, "")])
+    with pytest.raises(LLMRequestError) as e2:
+        client(f2).complete([], SCHEMA, max_tokens=5)
+    assert e2.value.usage is None  # nothing was billed
+
+
+def test_one_deadline_covers_all_attempts(fake):
+    f = fake([(500, "")] * 10)
+    c = Client(Config(f.url, "m", KEY), backoff_base=5.0, deadline_s=0.2)
+    t0 = time.monotonic()
+    with pytest.raises(LLMDeadlineError):
+        c.complete([], SCHEMA, max_tokens=5)
+    assert time.monotonic() - t0 < 2.0 and len(f.requests) == 1  # it did not sit out the 2.5-5 s backoff
+    # the per-call override
+    with pytest.raises(LLMDeadlineError):
+        client(f, deadline_s=60).complete([], SCHEMA, max_tokens=5, deadline_s=0.0)
