@@ -176,3 +176,26 @@ def test_meter_integration(fake, tmp_path):
     with pytest.raises(LLMRequestError):
         client(f2).complete([], SCHEMA, max_tokens=5, meter=m, allocation="test1-dev")
     assert m.totals()["test1-dev"]["reserved"] == 0  # hold released on failure
+
+
+def test_extra_body_merged_into_every_request_and_never_overrides(fake):
+    f = fake()
+    extra = {"chat_template_kwargs": {"enable_thinking": False}, "max_tokens": 1}
+    c = Client(Config(f.url, "m", KEY, extra), backoff_base=0.01)
+    c.complete([], SCHEMA, max_tokens=50)
+    c.complete([], SCHEMA, max_tokens=50, seed=3)
+    for _, body in f.requests:
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        assert body["max_tokens"] == 50 and body["model"] == "m"
+    assert "chat_template_kwargs" not in str(Config(f.url, "m", KEY, extra))  # repr hides it
+
+
+def test_extra_body_from_env():
+    env = {"ECOSIM_LLM_BASE_URL": "http://x/v1", "ECOSIM_LLM_MODEL": "m",
+           "ECOSIM_LLM_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}'}
+    assert Config.from_env(env).extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert Config.from_env({k: v for k, v in env.items() if k != "ECOSIM_LLM_EXTRA_BODY"}).extra_body is None
+    for bad in ("[1]", "not json", '"x"'):
+        with pytest.raises(LLMConfigError) as ei:
+            Config.from_env({**env, "ECOSIM_LLM_EXTRA_BODY": bad})
+        assert bad not in str(ei.value)

@@ -5,7 +5,8 @@ Contract (frozen for 2.5, 5.4, 6.3):
     complete(messages, schema, *, max_tokens, temperature=0.0) -> (parsed_json, Usage)
 
 Config comes from the environment: ``ECOSIM_LLM_BASE_URL`` (e.g. ``https://x.modal.run/v1``), ``ECOSIM_LLM_MODEL``,
-optional ``ECOSIM_LLM_API_KEY``. The key is sent as a Bearer header and never logged or put in an exception.
+optional ``ECOSIM_LLM_API_KEY``, optional ``ECOSIM_LLM_EXTRA_BODY`` (a JSON object merged into every request body, e.g.
+``{"chat_template_kwargs": {"enable_thinking": false}}`` to run a hybrid Qwen3 model without thinking; never logged). The key is sent as a Bearer header and never logged or put in an exception.
 
 Output is constrained with the server's JSON-schema support (``response_format: json_schema``), then checked
 locally against the schema (type / required / enum / nested properties / items). Failure handling:
@@ -67,6 +68,7 @@ class Config:
     base_url: str
     model: str
     api_key: str | None = None
+    extra_body: dict | None = None  # merged into every request (never overrides the client's own fields)
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -74,7 +76,16 @@ class Config:
         base, model = e.get("ECOSIM_LLM_BASE_URL"), e.get("ECOSIM_LLM_MODEL")
         if not base or not model:
             raise LLMConfigError("set ECOSIM_LLM_BASE_URL and ECOSIM_LLM_MODEL")
-        return cls(base.rstrip("/"), model, e.get("ECOSIM_LLM_API_KEY") or None)
+        extra = None
+        raw = e.get("ECOSIM_LLM_EXTRA_BODY")
+        if raw:
+            try:
+                extra = json.loads(raw)
+            except ValueError:
+                extra = None
+            if not isinstance(extra, dict):  # the value itself is not echoed
+                raise LLMConfigError("ECOSIM_LLM_EXTRA_BODY must be a JSON object")
+        return cls(base.rstrip("/"), model, e.get("ECOSIM_LLM_API_KEY") or None, extra)
 
     def __repr__(self) -> str:  # keep the key out of any repr/log
         return f"Config(base_url={self.base_url!r}, model={self.model!r}, api_key={'<set>' if self.api_key else None})"
@@ -172,6 +183,7 @@ class Client:
         try:
             for try_no in range(2):
                 body = {
+                    **(self.config.extra_body or {}),
                     "model": self.config.model, "messages": messages, "max_tokens": max_tokens,
                     "temperature": temperature if try_no == 0 else max(temperature, 0.3),
                     "response_format": {"type": "json_schema",
