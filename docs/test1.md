@@ -20,8 +20,15 @@ Authority: `docs/PREREGISTRATION.md` section 3 and amendments A1 to A4. Code: `e
   state, `step_schema` (static mode, `can_go_back` = "there is earlier history"), greedy, `max_tokens` 700, then
   `predicted_type`. Invalid output (bad JSON, bad action, a click on an element not on the page) is a row with
   `pred: null`: **counted wrong, never excluded.**
-- **History line for a scroll** reads `scroll_to section "down 300px"` (the recorded direction and pixels). This is
-  the one choice the prompt contract did not fix; it is frozen with the prompt commit.
+- **History line for a scroll** reads `scroll_to section "down 300px"` (the recorded direction and pixels). With the
+  new section ids (decision 0018) the model's own scroll names a section id, but OPeRA records only a pixel distance
+  and the static reader has no section geometry, so a recorded scroll cannot be mapped to a section. This form is the
+  most the data supports; it is frozen with the prompt commit.
+- **`back` legality.** `can_go_back` is true whenever the step is not the session's first recorded row
+  (`index > 0`). A page load or an earlier click may have given the browser a history, and those rows are not in the
+  prompt history, so "history non-empty" would under-report it. `back` is therefore predictable from the second row on.
+- **Prediction side checked end to end**: a test builds each of the six metric types from the real static-mode
+  `step_schema` through the scripted fake model and checks the result row's type.
 - **Run**: asyncio plus a thread pool of `--concurrency` (default 32; refuses below 16, A2). Appends one JSON line per
   step under a file lock, **resumes** by skipping keys already in the file, stops cleanly on `BudgetExceeded` (exit 3,
   prints steps remaining) and after 20 consecutive transport failures. Every start, resume and end is logged in
@@ -76,7 +83,8 @@ PY=/path/to/.venv/bin/python
 
 Meter prices (`spend.Prices`, per million tokens): uncached prompt $0.10, cached prompt $0.01, completion $0.40.
 Assume a step sends about 8,000 prompt tokens (the page cap; the system text, persona and history add roughly 700
-more) and generates about 300 completion tokens (A2's measurement; `max_tokens` is 700).
+more). Measured on 60 random tuning steps: the observation averages 5,812 tokens (median 6,710; 46 of 60 hit the cap),
+and the section ids added 7 tokens on average, so 8,000 is a conservative upper bound and generates about 300 completion tokens (A2's measurement; `max_tokens` is 700).
 
 - Per step, nothing cached (pages differ from step to step, so only the short system prefix is shared; this is the
   conservative figure): 8,000 x $0.10/M = $0.00080, plus 300 x $0.40/M = $0.00012, total **$0.00092**. With the

@@ -545,3 +545,52 @@ def test_back_is_in_the_rare_set(opera, monkeypatch):
     a = R.build_sample(_split(), write=False)
     got = {e["true"] for e in a["test"] + a["tuning"]}
     assert got == {"leave", "click_purchase", "back"} and all(e["tags"] == ["rare"] for e in a["test"] + a["tuning"])
+
+
+def _typed_action(schema, kind, page):
+    """An action of ``kind`` built from the real schema's own branch (so only a legal action can be produced)."""
+    branches = schema["properties"]["action"]["oneOf"]
+    ids = {m.group(2): m.group(1) for m in re.finditer(r'\[(e-[0-9a-f]{8})\] \w+ "([^"]*)"', page)}
+    t, name = kind if isinstance(kind, tuple) else (kind, None)
+    br = next(b for b in branches if b["properties"]["type"]["const"] == t)  # StopIteration = not legal
+    a = {"type": t}
+    if "target" in br["properties"]:
+        tg = br["properties"]["target"]
+        a["target"] = ids[name] if name else (tg.get("const") or tg["enum"][0])
+    if "text" in br["properties"]:
+        a["text"] = "lamp"
+    return a
+
+
+class Scripted(FakeLLM):
+    def __init__(self, kind):
+        super().__init__()
+        self.kind, self.schemas = kind, []
+
+    def complete(self, messages, schema, **kw):
+        self.schemas.append(schema)
+        action = _typed_action(schema, self.kind, messages[1]["content"])
+        usage = Usage(prompt_tokens=10, completion_tokens=5, latency_s=0.01)
+        return {"state": STATE, "action": action}, usage
+
+
+@pytest.mark.parametrize("kind,metric", [
+    ("scroll_to", "scroll_to"), ("back", "back"), ("search", "search"), ("leave", "leave"),
+    (("click", "Add to cart"), "click_purchase"), (("click", "Alpha"), "click_other"),
+])
+def test_prediction_side_end_to_end_each_of_the_six_types(opera, monkeypatch, kind, metric):
+    """Through the real static-mode ``step_schema``: every one of the six metric types can be produced and is typed
+    right in the result row (the lead's spec error: scroll_to was not legal in static mode)."""
+    entries = {e["key"]: e for e in _entries(opera, monkeypatch)}
+    llm = Scripted(kind)
+    r = R.replay_step(entries["s1:2"], llm=llm, model="m", variant="full", prompt_commit="abc1234")
+    assert r["pred"] == metric and r["invalid"] is False
+
+
+def test_back_is_legal_from_the_second_row_of_a_session_only(opera, monkeypatch):
+    entries = {e["key"]: e for e in _entries(opera, monkeypatch)}
+    llm = Scripted("leave")
+    R.replay_step(entries["s1:0"], llm=llm, model="m", variant="full", prompt_commit="abc1234")
+    R.replay_step(entries["s1:1"], llm=llm, model="m", variant="full", prompt_commit="abc1234")
+    legal = lambda sc: {b["properties"]["type"]["const"] for b in sc["properties"]["action"]["oneOf"]}
+    assert "back" not in legal(llm.schemas[0]) and "back" in legal(llm.schemas[1])

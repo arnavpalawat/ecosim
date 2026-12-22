@@ -20,7 +20,9 @@ prompt_commit.
 
 TEACHER FORCING (A3, section 3). Persona from the user's survey (none when the survey is empty), the true history
 (``opera_actions.history_items``), the true step's page through the reader at the 8,000-token cap, no previous state,
-``step_schema`` with ``can_go_back`` = "there is earlier history", greedy decoding, max_tokens 700. History lines show a
+``step_schema`` with ``can_go_back`` = "the step is not the session's first recorded row" (``index`` > 0; a
+page load or an earlier click may have given the browser a history, and OPeRA rows that are not our actions, such as
+page loads and tab switches, are not in ``history``), greedy decoding, max_tokens 700. History lines show a
 scroll as ``scroll_to section "<direction> <pixels>px"`` (the recorded detail); everything else as the mapping doc says.
 """
 
@@ -212,7 +214,7 @@ def prepare_step(entry: dict, mapped, history, persona, variant: str) -> Prepare
     if entry["true"] in TARGET_TYPES:
         ids = list(_adapter.matching_ids(mapped.row, obs))
     msgs = build_messages(obs, persona, _prompt_history(history), None, variant=variant)
-    return Prepared(entry, msgs, step_schema(obs, can_go_back=bool(history)), obs, ids, bool(obs.truncated))
+    return Prepared(entry, msgs, step_schema(obs, can_go_back=entry["index"] > 0), obs, ids, bool(obs.truncated))
 
 
 def call_step(p: Prepared, *, llm, model: str, variant: str, meter=None, allocation: str | None = None,
