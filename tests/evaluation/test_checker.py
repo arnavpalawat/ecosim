@@ -219,6 +219,46 @@ def test_the_cli_takes_seed_fraction_mode_and_pool_and_refuses_unfinished_stages
         C.main(args + ["--allocation", "not-an-allocation"])
 
 
+def test_checker_client_sends_thinking_off_through_the_real_complete_path(monkeypatch):
+    """A real HTTP round trip to a local server: ``complete`` passes ``_post`` a deadline, and the override must take
+    it (it once did not, so every checker call would have raised TypeError)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.headers.get("Authorization"), json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            out = json.dumps({"choices": [{"message": {"content": '{"a": "x"}'}}],
+                              "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for k, v in {"ECOSIM_LLM_BASE_URL": f"http://127.0.0.1:{srv.server_port}/v1", "ECOSIM_LLM_MODEL": "m",
+                     "ECOSIM_LLM_API_KEY": "k"}.items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.delenv("ECOSIM_LLM_EXTRA_BODY", raising=False)
+        schema = {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}}
+        out, u = C.checker_client_from_env().complete([{"role": "user", "content": "hi"}], schema, max_tokens=7)
+        assert out == {"a": "x"} and u.completion_tokens == 5
+        auth, body = seen[0]
+        assert auth == "Bearer k" and body["chat_template_kwargs"] == {"enable_thinking": False}
+        assert body["max_tokens"] == 7 and body["response_format"]["type"] == "json_schema"
+        C.checker_client_from_env(thinking=True).complete([{"role": "user", "content": "hi"}], schema, max_tokens=7)
+        assert "chat_template_kwargs" not in seen[1][1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # ---------------------------------------------------------------- spend: allocation and the GPU clock (quick)
 
 RATE = 0.001192
@@ -271,6 +311,7 @@ def test_gpu_clock_makes_the_ledger_equal_gpu_seconds_times_rate(tmp_path, monke
     assert meter.spent("reserve") == pytest.approx(230.0 * RATE) and meter.spent("test2") == 0
     assert sum(r.get("gpu_seconds", 0) for r in rows) == pytest.approx(230.0)    # every charged dollar is a GPU second
     assert c["allocation"] == "reserve" and c["token_usd"] == pytest.approx(3 * calls[0]["token_usd"])
+    assert c["checker_calls"] == 3                                               # one per call, no phantom calls
     md = C.render_markdown(rep)
     assert "GPU clock: 30.0 s" in md and "allocation `reserve`" in md and "not charged" in md
 

@@ -159,8 +159,8 @@ class CheckerClient(Client):
         super().__init__(*a, **kw)
         self.extra_body = dict(extra_body or {})
 
-    def _post(self, body: dict):
-        return super()._post({**body, **self.extra_body})
+    def _post(self, body: dict, deadline: float | None = None):
+        return super()._post({**body, **self.extra_body}, deadline)
 
 
 # ----------------------------------------------------------------------------------------------------- results
@@ -174,7 +174,7 @@ class SessionStepCheck:
     excluded: int = 0                             # steps the crowd model itself failed (no action to compare)
     copied_skipped: int = 0                       # replayed, not asked (forked prefix)
     stopped: bool = False                         # the budget ended this session early
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage = field(default_factory=lambda: Usage(attempts=0))  # Usage() alone counts one call
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("session_id", "page_version", "steps", "mismatch", "excluded",
@@ -191,7 +191,7 @@ class StepCheck:
     stopped: str | None = None                    # "budget"
     usd: float = 0.0
     wall_seconds: float = 0.0
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage = field(default_factory=lambda: Usage(attempts=0))  # Usage() alone counts one call
 
 
 @dataclass
@@ -316,8 +316,10 @@ async def _check_session(env: _Env, rec: dict, llm, *, meter, allocation, max_to
                     validate(cact, obs, can_go_back=back)
                     ctype = (await _click_metric(page, env.store, cact)) if cact.type == CLICK \
                         else metric_type(cact, False)
-                except (LLMError, StepOutputError, IllegalAction, StaleObservation):
+                except (LLMError, StepOutputError, IllegalAction, StaleObservation) as e:
                     cact, ctype = None, INVALID
+                    if isinstance(e, LLMError) and getattr(e, "usage", None) is not None:
+                        sc.usage = sc.usage + e.usage   # an invalid reply was still generated and billed
                 sc.steps.append({
                     "step": i, "crowd_type": s["metric_type"], "checker_type": ctype,
                     "type_match": ctype == s["metric_type"],
