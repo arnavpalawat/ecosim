@@ -1,0 +1,139 @@
+# Page reader: spec (micro-phase 1.3, frozen interface)
+
+The page reader turns a page into what a simulated shopper **sees**: an `Observation` with structured sections and
+elements, plus one rendered text the LLM reads. Several later micro-phases depend on this exact contract:
+1.4 (legal actions), 1.6 (changed elements and exposure), 2.3 (prompts), 5.3 (OPeRA conversion) and 6.1 (training
+data). Changing it after it ships needs a recorded decision and the human's OK.
+
+Module: `ecosim/world/page_reader.py`. Python 3.11. Live mode uses the 1.2 browser (`ecosim.world.browser`). Static
+mode is **standard library only** (`html.parser`).
+
+## 1. Two entry points, one output type
+
+```python
+async def read(page: PageHandle, *, cap_tokens: int = 4000) -> Observation      # live page: "layout" mode
+def read_html(html: str, *, url: str = "", cap_tokens: int = 4000) -> Observation  # static HTML: "static" mode (OPeRA)
+```
+
+- **Layout mode** reads the rendered page: computed visibility, boxes and the current scroll position. It does this in
+  **one** `page.evaluate` call that returns plain data; Python builds the observation. No per-element round-trips.
+- **Static mode** parses an HTML string. It has no layout, so every layout field is `None` and there's no viewport.
+  OPeRA observations (`simplified_html`) go through this mode (pre-registration A1).
+
+## 2. Data types (frozen dataclasses, JSON-serialisable via `to_dict()`)
+
+`Observation`
+- `url: str` (path only, e.g. `/products/dune-gradient-print.html`)
+- `title: str`
+- `mode: "layout" | "static"`
+- `sections: list[Section]` and `elements: list[Element]`, both in document order
+- `viewport: Viewport | None` (`None` in static mode)
+- `text: str`: the rendered observation (§5)
+- `token_estimate: int` = `ceil(len(text) / 4)`. A documented heuristic, no tokenizer dependency.
+- `truncated: bool`, `omitted_chars: int`
+- `obs_hash: str` = `"sha256:" + hex(sha256(text))[:16]`
+
+`Section`
+- `id: str` (`s-` + 8 hex)
+- `heading: str` (`""` if none), `level: int` (1–6, or 0 for no heading)
+- `text: str`: visible prose, whitespace collapsed, excluding text inside interactive elements
+- `element_ids: list[str]`
+- layout only (else `None`): `y_top: int`, `y_bottom: int`, `in_view: bool`, `position: "in_view" | "above" | "below"`
+  (height = `y_bottom − y_top`, in page pixels)
+
+`Element`
+- `id: str` (`e-` + 8 hex), `section_id: str`
+- `role: "link" | "button" | "select" | "textbox" | "number" | "checkbox" | "radio"`
+- `name: str`: the accessible name (aria-label, then associated `<label>`, then text content, then `title` /
+  `placeholder` / `alt`), whitespace collapsed
+- `value: str | None` (selected option text for a select; the current value for inputs; `"checked"` or `""` for
+  checkbox/radio)
+- `options: list[str] | None` (select option texts, in order)
+- `href: str | None` (links: path + query only; external links keep the full URL)
+- `disabled: bool`
+- layout only (else `None`): `in_view: bool`, `size: "small" | "medium" | "large"`, `low_contrast: bool`, `y: int`,
+  `box: tuple[int, int, int, int]` = (x, y, w, h) in page pixels (used by the crowd viewer, `ecosim/visualization`)
+
+`Viewport` (layout only): `width`, `height`, `scroll_y`, `page_height`, `scrolled_pct: int` (0–100).
+
+## 3. What counts as visible (hard rule: hidden text never reaches a shopper)
+
+- **Layout mode:** an element or text node is excluded if any of these hold for it or an ancestor: computed
+  `display:none`; `visibility:hidden|collapse`; `opacity:0`; zero width or height; `aria-hidden="true"`; `inert`;
+  the "visually hidden" pattern (`clip`/`clip-path` to zero, or a box ≤ 1×1 px with `overflow:hidden`); positioned
+  entirely off the page (right of the page width, or above 0).
+- **Static mode:** excluded are `<head>` (except `<title>`), `<script>`, `<style>`, `<template>`, `<noscript>`,
+  `<svg>` text, the `hidden` attribute, `aria-hidden="true"`, and inline `style` containing `display:none` or
+  `visibility:hidden`.
+
+## 4. Sections and stable ids
+
+**Sections** come from semantic containers, in document order: `header`, `nav`, `main > section | article | aside`,
+`section`, `article`, `aside`, `footer`, and dialogs that are open. Content outside any container is grouped under the
+nearest preceding `h1`–`h3`, or into one leading section. Nested containers each become their own section. A
+section's heading is its first `h1`–`h6` descendant.
+
+**Ids must not depend on CSS classes, inline styles, attribute order, or DOM indices outside the section.**
+- Section id: hash of (heading text, level, ordinal among sections with the same heading).
+- Element id: hash of (section id, role, accessible name, `href` path for links, ordinal among elements in the same
+  section with the same role and name).
+
+Consequences, all tested:
+- ids are identical across reloads;
+- ids survive renaming CSS classes;
+- ids survive inserting a new section elsewhere on the page;
+- an element's id is the **same in layout and static mode** when the same page is read both ways (static mode reads
+  `PageHandle.snapshot()` output). That's what makes Test 1 and the live simulator speak the same language.
+
+## 5. Rendered text (exact format)
+
+```
+PAGE: <title> (<url>)
+VIEW: <scrolled_pct>% down · in view: <heading>; <heading>                       ← layout mode only
+OUTLINE: <heading> [in view] | <heading> [below] | …                             ← all sections with a heading
+--- <heading or "(untitled)"> [in view|above|below]                              ← marker in layout mode only
+<section prose>
+[e-1a2b3c4d] button "Add to cart" (large)
+[e-5e6f7a8b] select "Size" = "12 x 16 in" | options: 8 x 10 in; 12 x 16 in; 18 x 24 in
+[e-9c0d1e2f] link "Shipping" -> /shipping.html
+[e-3a4b5c6d] number "Quantity" = "1"
+[e-7e8f9a0b] button "Checkout" (disabled)
+```
+- Element notes in parentheses, in this order: `small`/`large` (medium is omitted), `low contrast`, `disabled`.
+- **Layout mode** shows full prose and elements **only for sections in view**. A section partly in view counts as
+  in view. Every other section shows just its `---` line, so the shopper has to scroll to read or use it. This is
+  deliberate: it's what makes "pricing pushed below the fold" a real defect (pre-registration §4b). Sticky or fixed
+  headers are in view whenever they're on screen.
+- **Static mode** shows every section in full (no markers, no VIEW line), subject to the cap.
+- Text is deterministic: no timestamps or random ids. The same page state gives byte-identical `text`.
+
+## 6. Token cap and truncation order (`cap_tokens`, default 4,000: pre-registration A1)
+
+If `token_estimate` exceeds the cap, content is removed **in this order** until it fits. Then `truncated=True`, and a
+final line `[truncated: <n> chars omitted]` is added (its length counts toward the cap):
+1. prose beyond the first 300 characters of each section (static mode), or prose of sections not in view (layout
+   mode, which normally shows none anyway);
+2. link elements in `header`, `nav` and `footer` sections;
+3. remaining prose, trimmed from the end of the longest section first;
+4. elements beyond the first 15 per section, keeping buttons, selects and inputs before links.
+
+**Never removed:** the PAGE and VIEW lines, section `---` lines, and every button, select and input in sections in
+view (layout) or in the first 3 sections that have them (static). If the never-removed content alone exceeds the
+cap, keep it anyway, set `truncated=True`, and report it.
+
+## 7. Done-when tests (`tests/world/test_page_reader.py`; fixtures in `tests/world/fixtures/reader/`)
+
+- **Golden files:** for the mock store's home page, a collection page, a product page and the cart page, in both
+  modes. Golden text is checked in and reviewed once by eye.
+- **Id stability:** across reload; across an edit renaming every CSS class (the CSS is edited with it); across
+  inserting a new section above; and the same id in layout vs static mode for the same page.
+- **Hidden content:** a fixture with each hiding technique in §3 never shows the hidden text, in both modes, while
+  visible text next to it does show.
+- **Viewport:** after scrolling, sections and elements move between in view, above and below; `VIEW` updates; a
+  button below the fold isn't listed until it's in view.
+- **Cap:** a synthetic page of about 200 KB (generated in the test, not real OPeRA data, which is research-only and
+  never committed) stays under the cap; the truncation order is respected; the never-removed items survive.
+- **Determinism:** the same page read twice gives an identical `text` and `obs_hash`.
+- **Performance:** layout-mode read of each mock-store page in under 150 ms after settle (report the measured time).
+
+Out of scope for 1.3: executing actions (1.4), screenshots, and OPeRA field mapping (5.2/5.3).
