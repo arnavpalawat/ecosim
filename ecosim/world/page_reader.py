@@ -82,7 +82,7 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-__all__ = ["Observation", "Section", "Element", "Viewport", "read", "read_html"]
+__all__ = ["Observation", "Section", "Element", "Viewport", "read", "read_html", "locate"]
 
 # --------------------------------------------------------------------------- public types
 
@@ -190,6 +190,7 @@ _JS = r"""
 (cfg) => {
   const BLOCK = new Set(cfg.block), CONT = new Set(cfg.containers), SKIP = new Set(cfg.skip);
   const IR = cfg.input_roles;
+  const W = !!cfg.nodes, nodes = [];   // locate(): remember DOM nodes by index; read() leaves this off
   const sx = window.scrollX, sy = window.scrollY, vw = window.innerWidth, vh = window.innerHeight;
   const pageW = document.documentElement.clientWidth || vw;
   const toks = [], labels = [];
@@ -447,14 +448,16 @@ _JS = r"""
     else if (role === 'checkbox' || role === 'radio') value = el.checked ? 'checked' : '';
     const disabled = (role !== 'link' && el.hasAttribute('disabled')) || (el.getAttribute('aria-disabled') || '').trim().toLowerCase() === 'true' ||
       (role !== 'link' && !!el.closest('fieldset[disabled]'));
-    toks.push(['el', {
+    const tk = {
       role, id: el.id || '', aria: el.getAttribute('aria-label') || '', text, alt,
       title: el.getAttribute('title') || '', placeholder: el.getAttribute('placeholder') || '',
       vbtn: (t === 'input' && role === 'button') ? (el.getAttribute('value') || '') : '', itype: ty,
       wrap: curLabel, href: role === 'link' ? (el.getAttribute('href') || '') : null,
       value, options, disabled, rect: R(r), font: parseFloat(cs.fontSize) || 16,
       low: (role === 'checkbox' || role === 'radio' || (disabled && uaDisabled(cs))) ? false : lowContrast(el, cs),
-    }]);
+    };
+    if (W) tk.node = nodes.push(el) - 1;
+    toks.push(['el', tk]);
   }
 
   function walk(el) {
@@ -482,8 +485,8 @@ _JS = r"""
       labels.push({ for: f, text: collect(el, true).text });
       curLabel = f === null ? labels.length - 1 : -1;
     }
-    if (isCont) { const r = rects.get(el); toks.push(['open', tag, r ? R(r) : null]); depth++; }
-    if (isHead) toks.push(['hs', parseInt(tag[1], 10)]);
+    if (isCont) { const r = rects.get(el); const o = ['open', tag, r ? R(r) : null]; if (W) o.push(nodes.push(el) - 1); toks.push(o); depth++; }
+    if (isHead) { const h = ['hs', parseInt(tag[1], 10)]; if (W) h.push(nodes.push(el) - 1); toks.push(h); }
     const ownOk = c === 0 && !closedDetails(el) && style(el).contentVisibility !== 'hidden';
     for (let n = el.firstChild; n; n = n.nextSibling) {
       if (n.nodeType === 3) {
@@ -501,13 +504,15 @@ _JS = r"""
   }
 
   const root = document.body || document.documentElement;
+  if (W) nodes.push(root);   // index 0: the page itself, standing in for the leading untitled section
   walk(root);
   const de = document.documentElement;
-  return {
+  const out = {
     title: document.title || '', href: location.href,
     vp: { width: vw, height: vh, scroll_y: Math.round(sy), page_height: Math.max(de.scrollHeight, document.body ? document.body.scrollHeight : 0) },
     toks, labels,
   };
+  return W ? { data: out, nodes } : out;
 }
 """
 
@@ -780,7 +785,7 @@ _StaticTokenizerSel = _StaticTokenizer
 
 
 class _Sec:
-    __slots__ = ("tag", "rect", "heading", "level", "paras", "buf", "elems", "loose", "ext", "id")
+    __slots__ = ("tag", "rect", "heading", "level", "paras", "buf", "elems", "loose", "ext", "id", "node")
 
     def __init__(self, tag, rect, loose):
         self.tag, self.rect, self.loose = tag, rect, loose
@@ -791,6 +796,7 @@ class _Sec:
         self.elems: list[dict] = []
         self.ext: list[int] | None = None
         self.id = ""
+        self.node: int | None = None   # locate() only: index of the section's DOM node
 
     def flush(self) -> None:
         s = _collapse("".join(self.buf))
@@ -819,6 +825,7 @@ def _assemble(toks: list, layout: bool) -> list[_Sec]:
             return stack[-1]
         if loose[0] is None:
             loose[0] = _Sec(None, None, True)
+            loose[0].node = 0
             allsecs.append(loose[0])
         return loose[0]
 
@@ -842,6 +849,7 @@ def _assemble(toks: list, layout: bool) -> list[_Sec]:
             if hcap is None:
                 target().flush()
             s = _Sec(tok[1], tok[2], False)
+            s.node = tok[3] if len(tok) > 3 else None
             allsecs.append(s)
             stack.append(s)
         elif k == "close":
@@ -860,6 +868,7 @@ def _assemble(toks: list, layout: bool) -> list[_Sec]:
                 if loose[0] is not None:
                     loose[0].flush()
                 sec = _Sec(None, None, True)
+                sec.node = tok[2] if len(tok) > 2 else None
                 allsecs.append(sec)
                 loose[0] = sec
                 as_heading = True
@@ -953,24 +962,19 @@ def _overlaps(top: int, bottom: int, scroll_y: int, height: int) -> bool:
     return top - scroll_y < height and bottom - scroll_y > 0
 
 
-def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens) -> Observation:
-    layout = mode == "layout"
-    secs = _assemble(toks, layout)
+def _derive_ids(secs: list[_Sec], labels: list[dict], base: str, origin: str) -> list[list[tuple]]:
+    """The one id derivation, shared by ``_build`` (read, read_html) and ``locate``. Sets ``s.id`` on every section
+    and returns, per section, ``(token, element id, accessible name, resolved href)`` for each of its elements."""
     by_for = _label_index(labels)
-
-    # ids (shared by both modes)
     seen_sec: dict[tuple, int] = {}
-    sections: list[Section] = []
-    elements: list[Element] = []
-    infos: list[dict] = []
+    out: list[list[tuple]] = []
     for s in secs:
         key = (s.heading or "", s.level, s.tag or "")
         n = seen_sec.get(key, 0)
         seen_sec[key] = n + 1
         s.id = "s-" + _h("sec", key[0], str(key[1]), key[2], str(n))
         seen_el: dict[tuple, int] = {}
-        eids = []
-        els = []
+        items = []
         for t in s.elems:
             name = _name(t, labels, by_for)
             href = _resolve_href(t["href"], base, origin) if t["href"] is not None else None
@@ -983,7 +987,23 @@ def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens)
             ek = (t["role"], name)
             on = seen_el.get(ek, 0)
             seen_el[ek] = on + 1
-            eid = "e-" + _h("el", s.id, t["role"], name, hp, str(on))
+            items.append((t, "e-" + _h("el", s.id, t["role"], name, hp, str(on)), name, href))
+        out.append(items)
+    return out
+
+
+def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens) -> Observation:
+    layout = mode == "layout"
+    secs = _assemble(toks, layout)
+
+    # ids (shared by both modes)
+    sections: list[Section] = []
+    elements: list[Element] = []
+    infos: list[dict] = []
+    for s, items in zip(secs, _derive_ids(secs, labels, base, origin)):
+        eids = []
+        els = []
+        for t, eid, name, href in items:
             value = None if t["value"] is None else _collapse(t["value"])
             options = None if t["options"] is None else [_collapse(o) for o in t["options"]]
             kw: dict[str, Any] = {}
@@ -1205,3 +1225,34 @@ async def read(page, *, cap_tokens: int = 4000) -> Observation:
         toks=data["toks"], labels=data["labels"], title=_collapse(data["title"]), url_path=sp.path,
         base=data["href"], origin=sp.netloc.lower(), mode="layout", vp=data["vp"], cap_tokens=cap_tokens,
     )
+
+
+async def locate(page, element_or_section_id: str):
+    """The live DOM node (a Playwright ``ElementHandle``) whose id, as ``read`` derives it, is the given one, or None.
+
+    Runs the same JS walk as ``read`` (with node bookkeeping switched on) and the same Python assembly and id
+    derivation (``_assemble``, ``_derive_ids``), so an id means the same node in both. The page is not mutated: no
+    attributes, no text. A section id resolves to its container node, or for a heading-grouped (loose) section to its
+    heading, or for the leading untitled section to the body. Accepts a ``PageHandle`` or a Playwright ``Page``.
+    """
+    raw = getattr(page, "raw", page)
+    holder = await raw.evaluate_handle(_JS, {**_CFG, "nodes": True})
+    try:
+        data = await holder.evaluate("r => r.data")
+        secs = _assemble(data["toks"], True)
+        found: int | None = None
+        for s, items in zip(secs, _derive_ids(secs, data["labels"], data["href"], urlsplit(data["href"]).netloc.lower())):
+            if s.id == element_or_section_id:
+                found = s.node
+                break
+            for t, eid, _name_, _href in items:
+                if eid == element_or_section_id:
+                    found = t.get("node")
+                    break
+            if found is not None:
+                break
+        if found is None:
+            return None
+        return (await holder.evaluate_handle("(r, i) => r.nodes[i]", found)).as_element()
+    finally:
+        await holder.dispose()

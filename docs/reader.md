@@ -172,4 +172,11 @@ cap, keep it anyway, set `truncated=True`, and report it.
   (`Sale<br>50% off` -> `Sale 50% off`). A multi-select reports its **first** selected option in both modes. The cap
   steps keep running lengths and labels are indexed once, so a 4,000-section page reads in well under 2 s.
 
+- **`locate` (added in 1.4):** `async def locate(page, element_or_section_id) -> ElementHandle | None` returns the live
+  DOM node for an id. It runs the same JS walk as `read` (one extra cfg flag makes the walk remember each node it
+  emits) and the same Python assembly and id derivation (`_assemble`, `_derive_ids`, which `read` also uses), so the ids
+  cannot drift. It adds no attributes and no text to the page. A section id resolves to its container, to the heading
+  for a heading-grouped section, or to `<body>` for the leading untitled section. `None` when no id matches (the
+  page changed since the observation). `read` output is unchanged.
+
 Out of scope for 1.3: executing actions (1.4), screenshots, and OPeRA field mapping (5.2/5.3).
