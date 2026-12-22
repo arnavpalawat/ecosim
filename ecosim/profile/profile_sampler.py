@@ -3,7 +3,8 @@
 Contract (proposed, frozen after lead review; see the 2.2 decision in .context):
 
     sample(n, seed, goals=None) -> list[Persona]
-    from_survey(survey_dict, goal=..., budget=None) -> Persona
+    from_survey(survey_dict, goal=..., budget=None, user_id=None) -> Persona   (real OPeRA keys, 5.1)
+    survey_coverage(survey_dict) -> ("full" | "partial" | "none", fields not from the survey)
     check(persona) -> list[str]            # ids of violated consistency rules ([] = coherent)
     Persona.to_dict() / Persona.from_dict(d) / Persona.to_json()
 
@@ -133,8 +134,11 @@ def _bad_range(p: Persona) -> bool:
 
 
 def _bad_category(p: Persona) -> bool:
-    return (p.age_band not in AGE_BANDS or p.income_band not in INCOME_BANDS
-            or p.region not in REGIONS or p.shopping_frequency not in FREQUENCIES)
+    # None means "unknown" and is allowed for age, income and frequency (OPeRA surveys can omit them)
+    return ((p.age_band is not None and p.age_band not in AGE_BANDS)
+            or (p.income_band is not None and p.income_band not in INCOME_BANDS)
+            or p.region not in REGIONS
+            or (p.shopping_frequency is not None and p.shopping_frequency not in FREQUENCIES))
 
 
 def _budget_too_high(p: Persona) -> bool:
@@ -212,15 +216,22 @@ def _parse_goals(goals: Iterable[Any] | None) -> list[tuple[str, float | None, f
     return out or [(DEFAULT_GOAL, None, 1.0)]
 
 
-def _dependent_block(rng: random.Random, income: str, goals: list) -> dict[str, Any]:
-    mean, sd = _BIG5["mean"], _BIG5["sd"]
-    big5 = {t: round(_clip(rng.gauss(mean[t], sd)), 3) for t in TRAITS}
-    ps = _clip(PRICE_SENSITIVITY_BASE_BY_INCOME[income]
+def _price_and_patience(rng: random.Random, income: str | None, big5: dict[str, float]) -> tuple[float, float]:
+    """The labelled-assumption formulas, shared by ``sample`` and ``from_survey`` (draw order: ps, then patience).
+    An unknown income uses a neutral base of 0.5."""
+    ps = _clip(PRICE_SENSITIVITY_BASE_BY_INCOME.get(income, 0.5)
                + PRICE_SENSITIVITY_NEUROTICISM_WEIGHT * (big5["neuroticism"] - 0.5)
                + rng.gauss(0, PRICE_SENSITIVITY_NOISE_SD))
     pat = _clip(0.5 + PATIENCE_CONSCIENTIOUSNESS_WEIGHT * (big5["conscientiousness"] - 0.5)
                 + PATIENCE_NEUROTICISM_WEIGHT * (big5["neuroticism"] - 0.5)
                 + rng.gauss(0, PATIENCE_NOISE_SD))
+    return ps, pat
+
+
+def _dependent_block(rng: random.Random, income: str, goals: list) -> dict[str, Any]:
+    mean, sd = _BIG5["mean"], _BIG5["sd"]
+    big5 = {t: round(_clip(rng.gauss(mean[t], sd)), 3) for t in TRAITS}
+    ps, pat = _price_and_patience(rng, income, big5)
     text, hint, _ = rng.choices(goals, weights=[g[2] for g in goals])[0]
     budget = None
     if rng.random() < BUDGET_PRESENT_PROB:
@@ -261,26 +272,141 @@ def sample(n: int, seed: int, goals: Iterable[Any] | None = None) -> list[Person
     return out
 
 
-# ---- OPeRA-style survey mapping (ISOLATED; field names are ASSUMED until 5.1) ----------------
+# ---- OPeRA survey mapping (5.1; real key names from decision 0012 and the verified structure) --
 
-# Expected survey dict (assumed names; the real OPeRA names are unknown until 5.1 reads the card):
-#   user_id              any   -> persona_id "opera-<user_id>"
-#   age                  int years (or age_band: one of AGE_BANDS)
-#   household_income     USD number (or income_band: one of INCOME_BANDS)
-#   state                US state name/abbrev (or region: one of REGIONS)
-#   shopping_frequency   label in FREQUENCIES, or purchases per month (number)       [optional]
-#   price_sensitivity    1-5 Likert "price consciousness"                           [optional]
-#   patience             1-5 Likert                                                 [optional]
-#   big_five             {openness, conscientiousness, extraversion, agreeableness,
-#                         neuroticism}: 1-5 Likert each                              [required]
-# When OPeRA's real fields are known, change ONLY SURVEY_FIELDS and the helpers below.
-SURVEY_FIELDS = {
-    "id": "user_id", "age": "age", "age_band": "age_band", "income": "household_income",
-    "income_band": "income_band", "state": "state", "region": "region",
-    "frequency": "shopping_frequency", "price": "price_sensitivity", "patience": "patience",
-    "big_five": "big_five",
-}
-LIKERT_MIN, LIKERT_MAX = 1.0, 5.0
+# Real survey shape (nested dict; every value a string):
+#   "Demographic Information": "Age" ("18-24 years old", "25-34 years old", ...),
+#       "Yearly household income or stipend" ("Less than $25,000", "$25,000-$49,999", ... "Prefer not to say"),
+#       "City" (free text, rarely with a state), Gender / Education / Living situation / Employment (unused)
+#   "Shopping Preference": "Online shopping frequency" (e.g. "Once to twice a week"), plus a block of Likert
+#       statements (unused: see below)
+#   "Personality": "Big Five Scores": Extraversion, Agreeableness, Conscientiousness, "Emotional Stability",
+#       "Intellect", each "Extremely low" .. "Extremely high"
+#
+# ASSUMPTION (not measured): category -> number is this fixed table (the midpoint of five equal bins).
+LEVEL_VALUE = {"extremely low": 0.1, "low": 0.3, "medium": 0.5, "high": 0.7, "extremely high": 0.9}
+# Persona trait <- (survey key, inverted?). Emotional Stability is the inverse of neuroticism (value 1 - x);
+# Intellect (the IPIP/Goldberg label) is taken as openness to experience.
+BIG5_SURVEY_KEY = {"openness": ("Intellect", False), "conscientiousness": ("Conscientiousness", False),
+                   "extraversion": ("Extraversion", False), "agreeableness": ("Agreeableness", False),
+                   "neuroticism": ("Emotional Stability", True)}
+# Income labels -> our bands. "Prefer not to say" (or anything unrecognised) -> None (unknown).
+INCOME_LABELS = {"less than $25,000": "<25k", "$25,000-$49,999": "25-50k", "$50,000-$74,999": "50-75k",
+                 "$75,000-$99,999": "75-100k", "$100,000-$149,999": "100-150k", "$150,000 or more": "150k+"}
+# Shopping-frequency labels -> FREQUENCIES. "Once every couple of weeks" is ~2 per month, so few_times_month.
+FREQUENCY_LABELS = {"more than three times a week": "weekly_or_more", "once to twice a week": "weekly_or_more",
+                    "once every couple of weeks": "few_times_month", "once a month": "few_times_month",
+                    "less than once a month": "less_often"}
+# FIELDS THE SCHEMA CANNOT HOLD OR WE DO NOT USE: gender, education, living situation, employment, the free-text
+# self description, MBTI, Amazon Prime, monthly spend, and the 12 Likert shopping statements (some, e.g. "look
+# carefully for best value", would inform price_sensitivity, but the brief fixes that field to the sampler's
+# labelled assumptions, so the survey signal is deliberately not used).
+# PERSONA FIELDS WITH NO SURVEY SOURCE (derived, seeded by user_id; labelled assumptions, not data):
+#   price_sensitivity, patience: the sampler's formulas (income base + Big Five weights + noise).
+#   region: the survey has only a free-text City. A trailing ", ST" state is used when present (a minority);
+#   otherwise region is drawn from the ACS region prior, seeded by user_id.
+# UNKNOWN VALUES: age, income and frequency may be None when the survey doesn't give them; ``check`` accepts None
+# for exactly those three fields. A missing Big Five trait is filled with the neutral 0.5 and reported by
+# ``survey_coverage``.
+
+_DEMO, _SHOP, _PERS = "Demographic Information", "Shopping Preference", "Personality"
+
+
+def _nested(survey: dict, *path: str) -> Any:
+    cur: Any = survey
+    for k in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(k)
+    return cur
+
+
+def _label(v: Any) -> str:
+    return str(v).strip().lower() if isinstance(v, str) else ""
+
+
+def _survey_age_band(survey: dict) -> str | None:
+    import re
+    txt = _label(_nested(survey, _DEMO, "Age"))
+    m = re.match(r"(\d+)\s*(?:-\s*(\d+))?", txt)
+    if not m:
+        return None
+    lo = int(m.group(1))
+    return _age_band(float(lo)) if lo >= 18 else None
+
+
+def _survey_region(survey: dict, uid: Any) -> tuple[str, bool]:
+    """(region, from_survey). A trailing state in City wins; else a prior draw seeded by user_id."""
+    import re
+    city = _nested(survey, _DEMO, "City")
+    if isinstance(city, str):
+        m = re.search(r",\s*([A-Za-z]{2})\s*\.?$", city.strip())
+        if m and m.group(1).upper() in _STATE_REGION:
+            return _STATE_REGION[m.group(1).upper()], True
+    return _weighted(random.Random(f"opera-region:{uid}"), _REGION, REGIONS), False
+
+
+def _survey_big5(survey: dict) -> tuple[dict[str, float], list[str]]:
+    big5, missing = {}, []
+    for trait, (key, inverted) in BIG5_SURVEY_KEY.items():
+        v = LEVEL_VALUE.get(_label(_nested(survey, _PERS, "Big Five Scores", key)))
+        if v is None:
+            missing.append(trait)
+            v = 0.5
+        big5[trait] = round(1.0 - v if inverted else v, 3)
+    return big5, missing
+
+
+def survey_coverage(survey: dict | None) -> tuple[str, list[str]]:
+    """("full" | "partial" | "none", fields NOT taken from the survey).
+
+    none: no survey. full: age, income, frequency and all five traits come from the survey. partial: a survey
+    exists but at least one of those is unknown. Region, price_sensitivity and patience are always derived and
+    are not counted against "full".
+    """
+    if not survey:
+        return "none", ["age_band", "income_band", "shopping_frequency", *TRAITS]
+    lacking = []
+    if _survey_age_band(survey) is None:
+        lacking.append("age_band")
+    if INCOME_LABELS.get(_label(_nested(survey, _DEMO, "Yearly household income or stipend"))) is None:
+        lacking.append("income_band")
+    if FREQUENCY_LABELS.get(_label(_nested(survey, _SHOP, "Online shopping frequency"))) is None:
+        lacking.append("shopping_frequency")
+    lacking += _survey_big5(survey)[1]
+    return ("partial" if lacking else "full"), lacking
+
+
+def _age_band(years: float) -> str:
+    for hi, band in ((25, "18-24"), (35, "25-34"), (45, "35-44"), (55, "45-54"), (65, "55-64")):
+        if years < hi:
+            return band
+    return "65+"
+
+
+def from_survey(survey: dict[str, Any], goal: str = DEFAULT_GOAL, budget: float | None = None,
+                user_id: Any = None) -> Persona:
+    """Map one real OPeRA survey dict (see the key shape above) to a Persona.
+
+    ``user_id`` names the persona ("opera-<id>") and seeds the derived fields (region, price sensitivity,
+    patience), so the same user always gets the same persona. ``goal``/``budget`` are not survey fields.
+    Raises ValueError for an empty survey (such users have no persona; see ``survey_coverage``). Unknown
+    age/income/frequency become None. Unlike ``sample`` this never resamples for coherence.
+    """
+    if not survey or not isinstance(survey, dict):
+        raise ValueError("empty survey: no persona available")
+    rng = random.Random(f"opera:{user_id}")
+    age = _survey_age_band(survey)
+    income = INCOME_LABELS.get(_label(_nested(survey, _DEMO, "Yearly household income or stipend")))
+    freq = FREQUENCY_LABELS.get(_label(_nested(survey, _SHOP, "Online shopping frequency")))
+    region, _ = _survey_region(survey, user_id)
+    big5, _missing = _survey_big5(survey)
+    ps, pat = _price_and_patience(rng, income, big5)
+    return Persona(persona_id=f"opera-{user_id}" if user_id is not None else "opera-unknown", age_band=age,
+                   income_band=income, region=region, shopping_frequency=freq,
+                   price_sensitivity=round(ps, 3), patience=round(pat, 3), big_five=big5,
+                   goal=goal, budget=budget)
+
 
 _STATE_REGION = {
     **dict.fromkeys("CT ME MA NH RI VT NJ NY PA".split(), "Northeast"),
@@ -288,100 +414,3 @@ _STATE_REGION = {
     **dict.fromkeys("DE DC FL GA MD NC SC VA WV AL KY MS TN AR LA OK TX".split(), "South"),
     **dict.fromkeys("AZ CO ID MT NV NM UT WY AK CA HI OR WA".split(), "West"),
 }
-_STATE_NAMES = {
-    "connecticut": "CT", "maine": "ME", "massachusetts": "MA", "new hampshire": "NH", "rhode island": "RI",
-    "vermont": "VT", "new jersey": "NJ", "new york": "NY", "pennsylvania": "PA", "illinois": "IL",
-    "indiana": "IN", "michigan": "MI", "ohio": "OH", "wisconsin": "WI", "iowa": "IA", "kansas": "KS",
-    "minnesota": "MN", "missouri": "MO", "nebraska": "NE", "north dakota": "ND", "south dakota": "SD",
-    "delaware": "DE", "district of columbia": "DC", "florida": "FL", "georgia": "GA", "maryland": "MD",
-    "north carolina": "NC", "south carolina": "SC", "virginia": "VA", "west virginia": "WV",
-    "alabama": "AL", "kentucky": "KY", "mississippi": "MS", "tennessee": "TN", "arkansas": "AR",
-    "louisiana": "LA", "oklahoma": "OK", "texas": "TX", "arizona": "AZ", "colorado": "CO", "idaho": "ID",
-    "montana": "MT", "nevada": "NV", "new mexico": "NM", "utah": "UT", "wyoming": "WY", "alaska": "AK",
-    "california": "CA", "hawaii": "HI", "oregon": "OR", "washington": "WA",
-}
-
-
-def _age_band(years: float) -> str:
-    if years < 18:
-        raise ValueError(f"persona must be an adult, got age {years}")
-    for hi, band in ((25, "18-24"), (35, "25-34"), (45, "35-44"), (55, "45-54"), (65, "55-64")):
-        if years < hi:
-            return band
-    return "65+"
-
-
-def _income_band(usd: float) -> str:
-    for hi, band in ((25_000, "<25k"), (50_000, "25-50k"), (75_000, "50-75k"),
-                     (100_000, "75-100k"), (150_000, "100-150k")):
-        if usd < hi:
-            return band
-    return "150k+"
-
-
-def _likert(x: float) -> float:
-    return _clip((float(x) - LIKERT_MIN) / (LIKERT_MAX - LIKERT_MIN))
-
-
-def from_survey(survey: dict[str, Any], goal: str = DEFAULT_GOAL, budget: float | None = None) -> Persona:
-    """Map one OPeRA-style per-user survey row to a Persona. See the field list above.
-
-    Field names are ASSUMED (5.1 has not read the OPeRA card yet). Raises ValueError on a missing
-    required field or an unknown label. ``goal``/``budget`` are not survey fields; the caller supplies
-    them (Test 1 derives them from the user's session). Unlike ``sample`` this never resamples: a
-    real person is kept as they are, and ``check`` is available to flag oddities.
-    """
-    f = SURVEY_FIELDS
-
-    def get(key: str) -> Any:
-        return survey.get(f[key])
-
-    if get("age_band") is not None:
-        age = get("age_band")
-    elif get("age") is not None:
-        age = _age_band(float(get("age")))
-    else:
-        raise ValueError("survey needs 'age' or 'age_band'")
-
-    if get("income_band") is not None:
-        income = get("income_band")
-    elif get("income") is not None:
-        income = _income_band(float(get("income")))
-    else:
-        raise ValueError("survey needs 'household_income' or 'income_band'")
-
-    region = get("region")
-    if region is None:
-        st = str(get("state") or "").strip()
-        st = _STATE_NAMES.get(st.lower(), st.upper())
-        region = _STATE_REGION.get(st)
-        if region is None:
-            raise ValueError("survey needs 'region' or a recognisable US 'state'")
-
-    raw5 = get("big_five")
-    if not isinstance(raw5, dict) or set(raw5) != set(TRAITS):
-        raise ValueError(f"survey 'big_five' must have exactly {TRAITS}")
-    big5 = {t: round(_likert(raw5[t]), 3) for t in TRAITS}
-
-    freq = get("frequency")
-    if freq is None:
-        freq = "less_often"  # the weakest claim when unknown
-    elif not isinstance(freq, str):
-        freq = "weekly_or_more" if freq >= 4 else "few_times_month" if freq >= 2 else "less_often"
-    if freq not in FREQUENCIES:
-        raise ValueError(f"unknown shopping_frequency {freq!r}")
-
-    ps = get("price")
-    ps = PRICE_SENSITIVITY_BASE_BY_INCOME.get(income, 0.5) if ps is None else _likert(ps)
-    pat = get("patience")
-    if pat is None:  # same deterministic part as the sampler, without noise
-        pat = _clip(0.5 + PATIENCE_CONSCIENTIOUSNESS_WEIGHT * (big5["conscientiousness"] - 0.5)
-                    + PATIENCE_NEUROTICISM_WEIGHT * (big5["neuroticism"] - 0.5))
-    else:
-        pat = _likert(pat)
-
-    uid = get("id")
-    return Persona(persona_id=f"opera-{uid}" if uid is not None else "opera-unknown", age_band=age,
-                   income_band=income, region=region, shopping_frequency=freq,
-                   price_sensitivity=round(ps, 3), patience=round(pat, 3), big_five=big5,
-                   goal=goal, budget=budget)

@@ -125,27 +125,76 @@ def test_json_round_trip(crowd):
                                        "big_five", "goal", "budget"}
 
 
-def test_from_survey_sample():
-    s = {"user_id": "u17", "age": 29, "household_income": 82_000, "state": "Texas",
-         "shopping_frequency": 3, "price_sensitivity": 5, "patience": 2,
-         "big_five": {"openness": 5, "conscientiousness": 3, "extraversion": 1,
-                      "agreeableness": 4, "neuroticism": 2}}
-    p = P.from_survey(s, goal="buy headphones", budget=120)
-    assert (p.persona_id, p.age_band, p.income_band, p.region, p.shopping_frequency) == (
-        "opera-u17", "25-34", "75-100k", "South", "few_times_month")
-    assert p.price_sensitivity == 1.0 and p.patience == 0.25
-    assert p.big_five["openness"] == 1.0 and p.big_five["extraversion"] == 0.0
-    assert P.check(p) == []
+def _survey(**over):
+    """Invented values in the real OPeRA key shape."""
+    s = {"Demographic Information": {"Gender": "X", "Age": "25-34 years old", "City": "Springfield",
+                                     "Yearly household income or stipend": "$50,000-$74,999"},
+         "Shopping Preference": {"Online shopping frequency": "Once to twice a week"},
+         "Personality": {"MBTI personality type": "XXXX",
+                         "Big Five Scores": {"Extraversion": "Low", "Agreeableness": "High",
+                                             "Conscientiousness": "Extremely high",
+                                             "Emotional Stability": "Extremely low", "Intellect": "Medium"}}}
+    for path, v in over.items():
+        a, b = path.split("|")[:2], path.split("|")[2:]
+        d = s[a[0]] if not b else s[a[0]][a[1]]
+        if b:
+            d[b[0]] = v
+        else:
+            d[a[1]] = v
+    return s
+
+
+def test_from_survey_real_shape_mapping():
+    p = P.from_survey(_survey(), goal="buy a lamp", budget=40, user_id="u1")
+    assert (p.persona_id, p.age_band, p.income_band, p.shopping_frequency) == (
+        "opera-u1", "25-34", "50-75k", "weekly_or_more")
+    assert p.big_five == {"openness": 0.5, "conscientiousness": 0.9, "extraversion": 0.3,
+                          "agreeableness": 0.7, "neuroticism": 0.9}  # neuroticism = 1 - Emotional Stability
+    assert p.region in P.REGIONS and 0 <= p.price_sensitivity <= 1 and 0 <= p.patience <= 1
+    assert (p.goal, p.budget) == ("buy a lamp", 40)
+    assert P.survey_coverage(_survey())[0] == "full"
     assert P.Persona.from_dict(p.to_dict()) == p
 
 
-def test_from_survey_errors_and_defaults():
-    b5 = dict.fromkeys(P.TRAITS, 3)
-    p = P.from_survey({"age_band": "65+", "income_band": "<25k", "region": "Midwest", "big_five": b5})
-    assert p.shopping_frequency == "less_often" and p.price_sensitivity == 0.70
-    with pytest.raises(ValueError):
-        P.from_survey({"age": 30, "household_income": 1e5, "state": "Narnia", "big_five": b5})
-    with pytest.raises(ValueError):
-        P.from_survey({"age": 12, "household_income": 1e5, "state": "TX", "big_five": b5})
-    with pytest.raises(ValueError):
-        P.from_survey({"age": 30, "household_income": 1e5, "state": "TX"})
+def test_from_survey_deterministic_per_user():
+    a, b = P.from_survey(_survey(), user_id="u1"), P.from_survey(_survey(), user_id="u1")
+    assert a == b
+    others = {P.from_survey(_survey(), user_id=f"u{i}").price_sensitivity for i in range(20)}
+    assert len(others) > 1  # derived fields vary with user_id
+
+
+def test_from_survey_labels():
+    for label, band in [("Less than $25,000", "<25k"), ("$25,000-$49,999", "25-50k"), ("$75,000-$99,999", "75-100k"),
+                        ("$100,000-$149,999", "100-150k"), ("$150,000 or more", "150k+")]:
+        assert P.from_survey(_survey(**{"Demographic Information|Yearly household income or stipend": label}),
+                             user_id="x").income_band == band
+    for label, f in [("More than three times a week", "weekly_or_more"),
+                     ("Once every couple of weeks", "few_times_month"),
+                     ("Less than once a month", "less_often")]:
+        assert P.from_survey(_survey(**{"Shopping Preference|Online shopping frequency": label}),
+                             user_id="x").shopping_frequency == f
+    for label, band in [("18-24 years old", "18-24"), ("35-44 years old", "35-44")]:
+        assert P.from_survey(_survey(**{"Demographic Information|Age": label}), user_id="x").age_band == band
+
+
+def test_from_survey_unknowns_are_none_and_partial():
+    s = _survey(**{"Demographic Information|Yearly household income or stipend": "Prefer not to say",
+                   "Shopping Preference|Online shopping frequency": ""})
+    p = P.from_survey(s, user_id="u2")
+    assert p.income_band is None and p.shopping_frequency is None
+    assert P.check(p) == []  # unknown is allowed for these fields
+    cov, lacking = P.survey_coverage(s)
+    assert cov == "partial" and set(lacking) == {"income_band", "shopping_frequency"}
+    assert P.check(P.Persona.from_dict({**p.to_dict(), "region": "Mars"})) == ["bad_category"]
+
+
+def test_from_survey_state_in_city_sets_region():
+    p = P.from_survey(_survey(**{"Demographic Information|City": "Austin, TX"}), user_id="u3")
+    assert p.region == "South"
+
+
+def test_from_survey_empty_survey_has_no_persona():
+    assert P.survey_coverage(None)[0] == "none" and P.survey_coverage({})[0] == "none"
+    for bad in (None, {}):
+        with pytest.raises(ValueError):
+            P.from_survey(bad, user_id="u4")
