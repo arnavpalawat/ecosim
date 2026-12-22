@@ -139,6 +139,28 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
   crossed by more than the calls in flight. `CrowdResult.gpu_seconds` / `gpu_usd` report it; `usd` stays the
   token-priced attribution figure. Measured (2.1 smoke): tokens $0.00024 per step, GPU time $0.00064 per step at 10 in
   flight, $0.00135 with the cold start, which is why tokens alone understate the bill.
+- **The ledger at crowd scale** (`infrastructure/spend.py`, tests in `tests/infrastructure/test_spend_ledger.py`).
+  - *Flat cost per call.* Each `Meter` keeps running totals in memory and, under the file lock, reads only the bytes
+    appended since its last read (other processes share the file). A replaced, truncated or rewritten file is detected
+    and read again in full. Measured: about 0.35 ms per reserve+settle pair at 600 to 150,000 rows (the full re-read
+    it replaces took 3.8 ms at 600 rows and 733 ms at 150,000). The file format is unchanged: old ledgers load with
+    identical totals, and old readers read new rows.
+  - *Reservations of a dead process.* A `reserve` row carries `owner` (`"<pid>:<process start time>"`). On its first
+    operation, and again before it refuses a reservation, a meter writes `release` rows for holds whose owner no
+    longer exists and logs the count and the dollars (logger `ecosim.spend`). Holds of a live process, holds whose
+    owner cannot be checked, and holds without an owner (rows from before this change) are never released.
+    `Meter.release_dead()` does it on demand. One machine only: owners are local pids.
+  - *A killed run keeps its GPU charge.* While a clock is held, a background thread writes the accrued charge every
+    `tick_seconds` (default 5; `ECOSIM_GPU_TICK_SECONDS`, or `Meter(tick_seconds=...)`; 0 turns it off). Each row
+    covers only the time since the previous one, so a clean exit charges the remainder and nothing twice. After
+    `kill -9` the ledger is short by at most one tick.
+  - *Stage spend from the ledger, not from the runner's own bookkeeping.* `meter.balance(allocation)` returns
+    `{cap, spent, reserved, remaining, t}` (`t` is `time.time()` at the snapshot, taken after accruing the clock).
+    `meter.spent_between(allocation, t0, t1=None)` sums the charges written in `(t0, t1]`, by any process, dead or
+    alive. A runner writes `t0 = meter.balance(a)["t"]` into its stage marker **before** the stage starts; when the
+    stage ends, or on the resume after a kill, the stage's spend is `meter.spent_between(a, t0, t1)` with `t1` from
+    a new `balance()` (or omitted for "until now"). Other runs charging the same allocation in that window are
+    included, as they are in a balance difference.
 - **Resume safety.** Existing records for sessions the run would skip must match this run's `edit`, `model`,
   `prompt_commit`, `seed` and `variant`; otherwise `ResumeMismatch` is raised before anything runs.
 - **Run checks.** `model` must equal the client's configured model, and `prompt_commit` must be `git rev-parse --short
