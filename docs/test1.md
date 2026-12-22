@@ -43,18 +43,31 @@ Authority: `docs/PREREGISTRATION.md` section 3 and amendments A1 to A4. Code: `e
   prompt history, so "history non-empty" would under-report it. `back` is therefore predictable from the second row on.
 - **Prediction side checked end to end**: a test builds each of the six metric types from the real static-mode
   `step_schema` through the scripted fake model and checks the result row's type.
-- **Run**, in two phases. (1) **Prepare**: every prompt of the run is built first, in up to `--prep-workers` (default 4,
-  at most 4) processes, with no model call; this is the slow part. Measured on the 339 tuning steps: 11 steps/s in one
-  process (peak 2.1 GB), 22 steps/s with 4 workers (each worker peaks at about 1.6 GB, because it loads the data; the
-  parent holds the prepared prompts, about 0.04 MB a step). The 1,497 test steps should take one to two minutes. Use
-  `--prep-workers 2` on a machine short of memory. (2) **Inference window**:
-  asyncio plus a thread pool of `--concurrency` (default 32; refuses below 16, A2) over the prepared prompts, so the
-  window holds model calls only. Appends one JSON line per step under a file lock; **resumes** by skipping steps that have
-  a row, except rows marked `transport_failed`, which the resume drops and tries again (it prints how many steps were
-  never attempted and how many were retried; a torn last line is dropped too); stops cleanly on `BudgetExceeded` (exit 3,
-  prints steps remaining) and after 20 consecutive transport failures. Every start, resume and end is logged in
-  `<out>.log.jsonl`. **The budget's GPU clock** (`Meter.gpu_clock`, used when a meter, an allocation and a GPU rate are
-  given) **covers both phases**, because the server is up and billed throughout.
+- **Run**, prompts first. (1) **Prepare**: every prompt is built with no model call and **before any GPU time is
+  billed**, in up to `--prep-workers` (default 4, at most 4) processes. `ecosim_replay.py prepare` does it ahead of
+  time and writes the prompts under `data/opera/prepared/` (local, never committed; one file per prompt variant, keyed
+  by the sample hash, the prompt commit, the steps and the variant); `run` reads them, builds what is missing, and
+  **refuses a stale file** (one written under other prompt code: `prepare --rebuild`). Measured on the 339 tuning
+  steps: 11 steps/s in one process (peak 2.1 GB), 22 steps/s with 4 workers (each worker peaks at about 1.6 GB, because
+  it loads the data; the parent holds the prompts, about 0.04 MB a step and variant). The 1,497 test steps should take
+  one to two minutes. Use `--prep-workers 2` on a machine short of memory. (2) **The budget's GPU clock starts**
+  (`Meter.gpu_clock`): with the server scaled to zero nothing is billed before the first request, so deploy the app
+  but do not wake it before `run`. `--warm` sends one small request and waits for it (the cold start), billed and
+  recorded as `warm_seconds`, outside the inference window. (3) **Inference window**: asyncio plus a thread pool of
+  `--concurrency` (default 32; refuses below 16, A2), model calls only. Appends one JSON line per step under a file
+  lock; **resumes** by skipping steps that have a row, except rows marked `transport_failed`, which the resume drops
+  and tries again (it prints how many steps were never attempted and how many were retried; a torn last line is
+  dropped too); stops cleanly on `BudgetExceeded` (exit 3, prints steps remaining) and after 20 consecutive transport
+  failures. Every start, resume and end is logged in `<out>.log.jsonl`.
+- **Run it under `caffeinate -i`.** The clocks here are monotonic and stand still while the machine sleeps; the GPU
+  keeps billing. A sleep during the inference window is detected (wall clock against monotonic), recorded as
+  `uncounted_sleep_seconds`, printed as a warning, and makes rule 4 refuse that run's cost.
+- **Prompt variants** (`docs/prompt-dev.md`): `PROMPT_VARIANT` in `opera_replay.py` is the frozen replay prompt
+  (`control` until prompt development picks another). `run --prompt-variant A B ...` runs one pass per name from one
+  build of the prompts, with `--gate-keep-usd`, `--smoke N` and `--verify-thinking-off`; files are
+  `<label>-<variant>.jsonl` for `control` and `<label>-<variant>-<name>.jsonl` otherwise; rows and sidecars record the
+  name. **Only with `--dev`**: outside it the frozen name is the only one accepted, a resume under another name is
+  refused, and `score` refuses to mix names or to score test users under any name but the frozen one.
 - **Refuses to start** without `--prompt-commit` (git hash, 7 to 40 hex digits) that is **HEAD with clean prompt files**
   (`opera_replay.FROZEN_FILES`: prompts, parsing, action config, mapping, adapter, persona, reader, replay, client).
   **Once `docs/frozen_prompt.json` exists** (`tools/freeze_prompt.py freeze`), the run also calls
@@ -154,8 +167,9 @@ and the section ids added 7 tokens on average, so 8,000 is a conservative upper 
   (and says why in the report) if a model's sidecar is missing, lacks the GPU rate, or shows a mean in-flight below 16.
   Token-price $/step stays as a secondary column. **The $/step of rule 4 uses the inference window only** (prompt
   preparation is done before it starts and would otherwise decide the ranking and keep mean calls in flight below 16);
-  the report also shows the all-in figure (GPU $/s x all the seconds the server was up / steps) and the prep and
-  inference seconds. The inference window includes whatever cold start the first calls meet. Pass the real GPU price of
+  the report also shows the all-in figure (GPU $/s x the billed seconds, warm-up included / steps) and the prep and
+  inference seconds. Without `--warm` the inference window includes whatever cold start the first calls meet, so
+  **use `--warm` for the test runs**: a cold start inside one model's window would decide rule 4. Pass the real GPU price of
   each model's deployment (an 8B on a smaller GPU costs less per second).
 
 ## Serving Qwen3-8B with `scripts/modal_vllm.py`

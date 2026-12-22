@@ -128,7 +128,7 @@ class FakeLLM:
                 meter.settle(res, usage)
             return {"state": STATE, "action": action}, usage
         except BaseException:
-            if res is not None and not any(r["id"] == res and r["kind"] == "charge" for r in meter._rows()):
+            if res is not None and not any(r.get("id") == res and r["kind"] == "charge" for r in meter._rows()):
                 meter.release(res)
             raise
         finally:
@@ -642,7 +642,7 @@ def _run_kw(tmp_path, **over):
                    concurrency=4, allow_low_concurrency=True, prep_workers=0, sample_hash="H"), **over}
 
 
-def test_prompts_are_built_before_the_timed_window_and_the_budget_clock_covers_both(opera, monkeypatch, tmp_path):
+def test_prompts_are_built_before_the_timed_window_and_before_the_budget_clock_starts(opera, monkeypatch, tmp_path):
     es = _entries(opera, monkeypatch)
     stamps = {"prep_end": 0.0, "first_call": None}
     real = R.prepare_session
@@ -667,14 +667,16 @@ def test_prompts_are_built_before_the_timed_window_and_the_budget_clock_covers_b
     meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
     assert meta["prep_seconds"] >= 0.2 * len({e["session_id"] for e in es}) * 0.9
     assert meta["inference_seconds"] < meta["prep_seconds"]
-    assert meta["wall_seconds"] >= meta["prep_seconds"] + meta["inference_seconds"] - 0.05
-    # the budget's GPU clock ran for the whole time the server was up, prep included
-    assert meter.totals()["x"]["spent"] >= 0.01 * meta["wall_seconds"] * 0.9
+    # the budget's GPU clock starts after the prompts are built (a server scaled to zero bills nothing until the
+    # first request): it charges the inference window, not the prep time
+    assert meta["wall_seconds"] == pytest.approx(meta["inference_seconds"])
+    spent = meter.totals()["x"]["spent"]
+    assert 0.01 * meta["inference_seconds"] * 0.9 <= spent < 0.01 * meta["prep_seconds"]
     # rule 4 prices the inference window only; the all-in figure (server up) is shown beside it
     gc = R.gpu_cost({**meta, "mean_in_flight": 30.0})
     assert gc["usd_per_step"] == pytest.approx(0.01 * meta["inference_seconds"] / meta["steps"])
     assert gc["all_in_usd_per_step"] == pytest.approx(0.01 * meta["wall_seconds"] / meta["steps"])
-    assert gc["all_in_usd_per_step"] > gc["usd_per_step"]
+    assert gc["all_in_usd_per_step"] >= gc["usd_per_step"]
     assert R.gpu_cost({k: v for k, v in meta.items() if k != "inference_seconds"} | {"mean_in_flight": 30.0})["problem"]
 
 
@@ -687,6 +689,7 @@ def test_prompts_built_in_worker_processes_equal_those_built_in_process(opera, m
     a, fa, _ = R.prepare_all(by, surveys, "full", None, 0)
     b, fb, info = R.prepare_all(by, surveys, "full", None, 2)
     assert not fa and not fb and a == b and info["prep_workers"] == 2 and info["peak_rss_mb_worker"] > 0
+    assert list(a) == [R.PROMPT_VARIANT] and list(a[R.PROMPT_VARIANT]) == [e["key"] for e in es]  # sample order
     with pytest.raises(ValueError):
         R.run_replay(es, llm=FakeLLM(), prep_workers=5, **{k: v for k, v in _run_kw(Path("/nonexistent")).items()
                                                            if k != "prep_workers"})
@@ -1067,7 +1070,8 @@ def cli(opera, monkeypatch, tmp_path):
     def args(**kw):
         d = dict(model="m", variant="full", sample="tuning", limit=None, allocation="test1-dev", concurrency=16,
                  prompt_commit=None, gpu_type="H100", gpu_usd_per_hour=4.29, dev=False, prep_workers=0, out=None,
-                 results_dir=None)
+                 results_dir=None, prompt_variant=None, warm=False, gate_keep_usd=None, smoke=None,
+                 verify_thinking_off=False, rebuild_prompts=False)
         return argparse.Namespace(**{**d, **kw})
 
     return E, args
@@ -1106,7 +1110,8 @@ def test_cli_dev_run_is_labelled_and_scores_only_as_tuning(cli, capsys, tmp_path
 
 def argparse_ns(**kw):
     import argparse
-    return argparse.Namespace(**{**dict(sample="test", models=[], b4_model=None, n_boot=20, n_perm=50, out=None, results_dir=None),
+    return argparse.Namespace(**{**dict(sample="test", models=[], b4_model=None, n_boot=20, n_perm=50, out=None, results_dir=None,
+                                        prompt_variant=R.PROMPT_VARIANT),
                                  **kw})
 
 
@@ -1139,3 +1144,237 @@ def test_score_output_carries_what_the_final_report_needs_without_the_sidecars(o
     assert b1["kind"] == "computed baseline" and b1["sample_hash"] == "H" and b1["starts"] == 0 and b1["served_models"] == []
     text = json.dumps(sc, default=str)
     assert "sk-SECRET" not in text and not any(e["session_id"] + ":" in text or e["user_id"] in text for e in es)
+
+
+# --------------------------------------------------------------------------------------------- prompt variants, the
+# prepared-prompt files, the warm-up and the gate (docs/prompt-dev.md section 6)
+
+
+class VariantLLM(FakeLLM):
+    """Records the system text of every step call; answers the warm-up request too."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.systems, self.warm_calls, self.first_request = [], 0, None
+
+    def complete(self, messages, schema, *, max_tokens, **k):
+        with self.lock:
+            self.first_request = self.first_request or time.monotonic()
+        if k.get("name") == "warm":
+            assert max_tokens == 16 and k.get("content_retry") is False and schema == R.WARM_SCHEMA
+            self.warm_calls += 1
+            time.sleep(0.15)
+            return {"ok": True}, Usage(prompt_tokens=10, completion_tokens=5, latency_s=0.15)
+        with self.lock:
+            self.systems.append(messages[0]["content"])
+        return super().complete(messages, schema, max_tokens=max_tokens, **k)
+
+
+def _passes_kw(tmp_path, **over):
+    return {**dict(model="m", variant="full", results_root=tmp_path / "res", prompt_commit="abc1234", concurrency=4,
+                   allow_low_concurrency=True, prep_workers=0, sample_hash="H", dev=True, data_dir=None), **over}
+
+
+def test_history_items_carry_the_signed_scroll_distance_for_the_scroll_runs_variant():
+    from ecosim.cognition.prompts import render_history
+    from ecosim.config.action_config import Action
+    from ecosim.profile.opera_actions import HistoryItem
+    items = [HistoryItem(i, Action("scroll_to"), "page", "", False, "scroll", {"direction": d, "pixels": px})
+             for i, (d, px) in enumerate([("down", 300), ("down", 200), ("up", 50)])]
+    got = R._prompt_history(items)
+    assert [p.scroll_px for p in got] == [300, 200, -50]
+    assert render_history(got, collapse_scrolls=True).splitlines()[1] == "1-3. scrolled 3 times in a row: 500px down, 50px up"
+    assert 'scroll_to page "down 300px"' in render_history(got)  # the control line is unchanged
+
+
+def test_one_invocation_builds_every_variants_prompts_once_before_the_clock_and_writes_a_file_per_variant(
+        opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    from ecosim.profile import opera_adapter as AD
+    pages, real_obs, stamps = [], AD.observation, {}
+
+    def counting(row):
+        pages.append(1)
+        stamps["last_page"] = time.monotonic()
+        return real_obs(row)
+
+    monkeypatch.setattr(R._adapter, "observation", counting)
+    R.ensure_prepared(es, variant="full", prompt_variants=["control"], sample_hash="H", prompt_commit="abc1234",
+                      workers=0, cache=False)
+    one_name = len(pages)
+    pages.clear()
+    from ecosim.profile import opera_actions as A
+    A._session_history.cache_clear()  # the history's own page conversions are cached per session
+    llm, meter = VariantLLM(), Meter(tmp_path / "ledger.jsonl", allocations={"x": 5.0})
+    res = R.run_passes(es, llm=llm, warm_llm=llm, prompt_variants=["control", "replay"], meter=meter, allocation="x",
+                       gpu_usd_per_second=0.01, cache=False, **_passes_kw(tmp_path))
+    assert len(pages) == one_name  # two prompt variants, each page converted once
+    assert llm.first_request > stamps["last_page"] and llm.warm_calls == 1  # no request before every prompt exists
+    assert [p["prompt_variant"] for p in res["passes"]] == ["control", "replay"] and not res["skipped"]
+    a, b = tmp_path / "res" / "m-full.jsonl", tmp_path / "res" / "m-full-replay.jsonl"
+    ra, rb = R.load_rows(a), R.load_rows(b)
+    assert {r["prompt_variant"] for r in ra} == {"control"} and {r["prompt_variant"] for r in rb} == {"replay"}
+    assert len(ra) == len(rb) == len(es)
+    from ecosim.cognition.prompts import system_text
+    assert set(llm.systems) == {system_text("full", "control"), system_text("full", "replay")}
+    ma, mb = json.loads(a.with_suffix(".meta.json").read_text()), json.loads(b.with_suffix(".meta.json").read_text())
+    assert ma["prompt_variant"] == "control" and mb["prompt_variant"] == "replay"
+    # the warm-up is billed (the clock starts at the first request) but is outside the inference window
+    assert ma["warm_seconds"] >= 0.15 and mb["warm_seconds"] == 0 and ma["wall_seconds"] >= ma["inference_seconds"] + 0.15
+    assert ma["prep_seconds"] > 0 and mb["prep_seconds"] == 0
+    billed = ma["wall_seconds"] + mb["wall_seconds"]
+    assert meter.totals()["x"]["spent"] == pytest.approx(0.01 * billed, rel=0.25)
+    # a resume under another prompt variant is refused; a score never mixes them
+    with pytest.raises(ValueError, match="another prompt commit, sample, mode or setting"):
+        R.run_replay(es, llm=llm, out_path=a, prompt_variant="replay", **{k: v for k, v in _passes_kw(tmp_path).items()
+                                                                          if k not in ("results_root", "data_dir")})
+    runs = {"m": {"rows": ra, "meta": ma, "variant": "full"}, "n": {"rows": rb, "meta": mb, "variant": "full"}}
+    with pytest.raises(R.IncompleteRun, match="mix prompt variants"):
+        R.check_runs(es, runs, sample_hash="H", allow_dev=True)
+    with pytest.raises(R.IncompleteRun, match="not the frozen one"):
+        R.check_runs(es, {"n": runs["n"]}, sample_hash="H")
+    R.check_runs(es, {"n": runs["n"]}, sample_hash="H", allow_dev=True)
+
+
+def test_outside_dev_only_the_frozen_prompt_variant_runs(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    other = next(n for n in R.PROMPT_VARIANTS if n != R.PROMPT_VARIANT)
+    for names in ([other], [R.PROMPT_VARIANT, other]):
+        with pytest.raises(ValueError, match="frozen prompt variant"):
+            R.run_passes(es, llm=VariantLLM(), prompt_variants=names, **_passes_kw(tmp_path, dev=False))
+    with pytest.raises(ValueError, match="frozen prompt variant"):
+        R.run_replay(es, llm=VariantLLM(), prompt_variant=other, **_run_kw(tmp_path))
+    with pytest.raises(ValueError, match="no smoke"):
+        R.run_passes(es, llm=VariantLLM(), smoke=2, **_passes_kw(tmp_path, dev=False))
+    assert not (tmp_path / "res").exists()
+    res = R.run_passes(es, llm=VariantLLM(), cache=False, **_passes_kw(tmp_path, dev=False))  # the frozen one: fine
+    assert res["passes"][0]["prompt_variant"] == R.PROMPT_VARIANT and res["passes"][0]["remaining"] == 0
+
+
+def test_prepared_prompt_files_are_reused_and_a_stale_one_is_refused(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    kw = dict(variant="full", sample_hash="H", prompt_commit="abc1234", workers=0)
+    built, failed, info = R.ensure_prepared(es, prompt_variants=["control", "replay"], **kw)
+    assert not failed and info["prompts_built"] == ["control", "replay"] and info["prompts_from_cache"] == []
+    files = sorted(f.name for f in (opera / "prepared").iterdir())
+    assert len(files) == 2 and all("abc1234" in f and f.startswith("H-") for f in files)
+    monkeypatch.setattr(R, "prepare_session", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    again, _, info2 = R.ensure_prepared(es, prompt_variants=["replay", "control"], **kw)
+    assert info2["prompts_from_cache"] == ["replay", "control"] and again["control"] == built["control"]
+    # other steps, another commit or another sample hash: another file, so nothing is reused by mistake
+    for e2, change in ((es, dict(prompt_commit="def5678")), (es, dict(sample_hash="OTHER")), (es[:-1], {})):
+        _, failed2, info3 = R.ensure_prepared(e2, prompt_variants=["control"], **{**kw, **change})
+        assert info3["prompts_built"] == ["control"] and failed2  # it went to build (and the stub refused)
+    assert len(list((opera / "prepared").iterdir())) == 2  # a failed build writes nothing
+    # the prompt code changed since the file was written: refuse, and say how to rebuild
+    monkeypatch.setattr(R, "prompt_fingerprint", lambda root=None: "changed")
+    with pytest.raises(R.StaleCache, match="fingerprint.*prepare --rebuild"):
+        R.ensure_prepared(es, prompt_variants=["control"], **kw)
+    with pytest.raises(R.StaleCache):
+        R.run_passes(es, llm=VariantLLM(), **_passes_kw(tmp_path))
+    assert not (tmp_path / "res").exists()
+
+
+def test_the_fingerprint_follows_the_prompt_files(tmp_path):
+    (tmp_path / "ecosim" / "cognition").mkdir(parents=True)
+    f = tmp_path / "ecosim" / "cognition" / "prompts.py"
+    f.write_text("A = 1\n")
+    a = R.prompt_fingerprint(tmp_path)
+    f.write_text("A = 2\n")
+    assert R.prompt_fingerprint(tmp_path) != a and R.prompt_fingerprint() == R.prompt_fingerprint()
+
+
+def test_the_gate_skips_passes_that_would_not_fit_and_says_which(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    said = []
+    meter = Meter(tmp_path / "ledger.jsonl", allocations={"x": 1.0})
+    # each call takes 0.05 s at $1/s: a pass costs a few cents; keeping $5 back can never fit a $1 allocation
+    res = R.run_passes(es, llm=VariantLLM(delay=0.05), prompt_variants=["control", "replay", "scroll_runs"], meter=meter,
+                       allocation="x", gpu_usd_per_second=1.0, gate_keep_usd=5.0, cache=False, log=said.append,
+                       **_passes_kw(tmp_path))
+    assert [p["prompt_variant"] for p in res["passes"]] == ["control"] and res["skipped"] == ["replay", "scroll_runs"]
+    assert res["stopped"] is None and any("gate" in x and "skipped" in x for x in said)
+    assert not (tmp_path / "res" / "m-full-replay.jsonl").exists()
+    # with nothing to keep back and room in the allocation, every pass runs
+    meter2 = Meter(tmp_path / "ledger2.jsonl", allocations={"x": 50.0})
+    res2 = R.run_passes(es, llm=VariantLLM(), prompt_variants=["control", "replay"], meter=meter2, allocation="x",
+                        gpu_usd_per_second=1.0, gate_keep_usd=0.0, cache=False,
+                        **_passes_kw(tmp_path, results_root=tmp_path / "res2"))
+    assert len(res2["passes"]) == 2 and not res2["skipped"]
+
+
+def test_smoke_runs_the_first_two_variants_on_a_subset_into_its_own_folder(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    res = R.run_passes(es, llm=VariantLLM(), prompt_variants=["control", "replay", "scroll_runs"], smoke=3, cache=False,
+                       **_passes_kw(tmp_path))
+    assert [s["total"] for s in res["smoke"]] == [3, 3] and len(res["passes"]) == 3
+    sm = tmp_path / "res" / "smoke"
+    assert len(R.load_rows(sm / "m-full.jsonl")) == 3 and len(R.load_rows(sm / "m-full-replay.jsonl")) == 3
+    assert json.loads((sm / "m-full.meta.json").read_text())["subset_limit"] == 3
+    assert len(R.load_rows(tmp_path / "res" / "m-full.jsonl")) == len(es)
+
+
+def test_a_failed_thinking_check_or_warm_up_stops_before_any_step(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    llm = VariantLLM()
+    res = R.run_passes(es, llm=llm, warm_llm=llm, thinking_check=lambda: False, cache=False, **_passes_kw(tmp_path))
+    assert res["stopped"] == "the thinking-off check failed" and not res["passes"] and not llm.systems
+
+    class Down(VariantLLM):
+        def complete(self, *a, **k):
+            raise LLMRequestError("no server")
+
+    res = R.run_passes(es, llm=llm, warm_llm=Down(), cache=False, **_passes_kw(tmp_path))
+    assert "warm-up" in res["stopped"] and not res["passes"]
+
+
+def test_cli_prepare_then_run_several_variants_and_score_one(cli, capsys, tmp_path, opera):
+    E, args = cli
+    import argparse
+    prep = argparse.Namespace(sample="tuning", variant=["full"], prompt_variant=["control", "replay"], limit=None,
+                              prompt_commit=None, dev=True, prep_workers=0, rebuild=False)
+    assert E.cmd_prepare(prep) == 0 and len(list((opera / "prepared").iterdir())) == 2
+    capsys.readouterr()
+    assert E.cmd_run(args(dev=True, prompt_variant=["control", "replay"])) == 0
+    out = capsys.readouterr().out
+    assert "from files: ['control', 'replay']" in out and "built: none" in out
+    rd = tmp_path / "results" / "test1-dev"
+    assert (rd / "m-full.jsonl").exists() and (rd / "m-full-replay.jsonl").exists()
+    assert E.cmd_run(args(prompt_variant=["replay"], prompt_commit="abc1234")) == 2  # an override outside --dev
+    assert "frozen prompt variant" in capsys.readouterr().out
+    assert E.cmd_score(argparse_ns(sample="tuning", models=["m"], prompt_variant="replay")) == 0
+    assert E.cmd_score(argparse_ns(sample="tuning", models=["m"])) == 0
+
+
+def test_a_machine_sleep_during_the_window_is_recorded_and_rule_4_refuses_the_cost(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    real = time.time
+    jump = {"by": 0.0}
+    monkeypatch.setattr(R.time, "time", lambda: real() + jump["by"])
+
+    class Sleepy(FakeLLM):  # the wall clock moves 300 s that the monotonic clock never sees
+        def complete(self, *a, **k):
+            jump["by"] = 300.0
+            return super().complete(*a, **k)
+
+    kw = _run_kw(tmp_path, gpu_usd_per_second=0.001)
+    s = R.run_replay(es, llm=Sleepy(), **kw)
+    meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
+    assert s["uncounted_sleep_seconds"] > 290 and meta["uncounted_sleep_seconds"] > 290
+    assert "slept" in R.gpu_cost({**meta, "mean_in_flight": 30.0})["problem"]
+    s2 = R.run_replay(es, llm=FakeLLM(), **_run_kw(tmp_path, out_path=tmp_path / "res2" / "m-full.jsonl"))
+    assert s2["uncounted_sleep_seconds"] == 0.0
+
+
+def test_prepare_step_keeps_the_full_observation_and_the_stored_form_is_light(opera, monkeypatch):
+    from ecosim.config.action_config import legal_actions
+    from ecosim.profile.opera_actions import history_items, mapped_steps
+    e = next(x for x in _entries(opera, monkeypatch) if x["key"] == "s1:1")
+    m = next(x for x in mapped_steps("s1") if x.index == 1)
+    p = R.prepare_step(e, m, history_items("s1", 1), None, "no_persona")
+    assert legal_actions(p.obs, can_go_back=True).click  # other callers validate actions against the page
+    lp = p.light()
+    assert isinstance(lp.obs, R.LightObs) and lp.light() is lp and lp.messages == p.messages
+    assert [x.id for x in lp.obs.elements] == [x.id for x in p.obs.elements]
+    by = R.prepare_session("s1", [e], None, "no_persona")
+    assert isinstance(by[0][R.PROMPT_VARIANT].obs, R.LightObs)

@@ -11,11 +11,9 @@ off on the 8B is verified during this step). Code: `ecosim/cognition/prompts.py`
 This step has one dollar, 339 sampled steps from 10 users, and one output: the prompt that Test 1 freezes. Everything
 below (candidates, rule, order, cuts) is fixed now so that nothing is decided after seeing model output.
 
-**Two things block the run sheet as of this commit.** Both are in files another lane holds; §6 specifies them.
-1. The replay runner builds the prompts again on every invocation (about 190 s for the tuning sample with 4
-   processes, measured) and its budget clock runs during that time. At the H100 rate that is $0.23 charged per
-   invocation before the first model call. Prompts must be built once, for all candidates, before the clock starts.
-2. The runner has no `--prompt-variant` option.
+**The runner changes this protocol needed are built** (§6, lane `fix/test1-path`): `--prompt-variant` with several
+names, prompts built once and kept on disk (`ecosim_replay.py prepare`), the budget clock starting at the first
+request, `--warm`, `--gate-keep-usd`, `--smoke`, `--verify-thinking-off`, and the `PROMPT_VARIANT` constant.
 
 ## 1. What is wrong with the replay prompt (checked on the 339 tuning steps)
 
@@ -220,12 +218,20 @@ $PY ecosim_replay.py sample                                     # check: tuning 
 $PY ecosim_replay.py score --sample tuning --n-boot 2000 --n-perm 1000      # baselines, no model
 $PY -m ecosim.evaluation.prompt_dev noise                       # check: matches the table in §3
 $PY -m ecosim.evaluation.prompt_dev dry-run                     # check: 339 steps; record the table in §9
+$PY ecosim_replay.py prepare --sample tuning --dev --variant full \
+    --prompt-variant control replay scroll_runs action_guide static_page    # every prompt, on disk, no GPU
 $PY -c "from ecosim.infrastructure.spend import Meter; print(Meter().totals()['test1-dev'])"   # check: spent 0.0
 modal app list                                                  # check: no ecosim app is running
 ```
 
 The control prompt is whatever `main` holds then. If another lane changed the history lines, the dry-run numbers
 move a little; record the new table.
+
+`prepare` writes the prompts under `data/opera/prepared/` (local, never committed), one file per prompt variant,
+named by the sample hash, the commit (HEAD for `--dev`), the steps and the variant. `run` reads them and starts its
+first request within seconds. **Do not commit or edit any prompt file between `prepare` and the runs:** the commit in
+the name would change (the run then builds the prompts itself, before its first request: slower, still unbilled),
+and a file whose prompt code changed under the same commit is refused as stale (`prepare --rebuild`).
 
 Deploy both apps. A deploy starts no GPU; the first request does.
 
@@ -240,8 +246,10 @@ unset ECOSIM_VLLM_APP_NAME ECOSIM_VLLM_MODEL ECOSIM_VLLM_GPU ECOSIM_VLLM_DEFAULT
 export SSL_CERT_FILE=/etc/ssl/cert.pem ECOSIM_LLM_API_KEY=<key> # never printed, never committed
 ```
 
-**The 30B (steps 1 to 3 of the order).** One invocation builds every prompt first (about 3 minutes, no GPU), sends one
-warm-up request (the cold start), then runs the passes in order, checking the gate before each pass after the first.
+**The 30B (steps 1 to 3 of the order).** One invocation reads every prompt from the prepared files (or builds them
+all first, with no request sent), then sends one warm-up request (the cold start), then runs the passes in order,
+checking the gate before each pass after the first. The budget clock starts at the warm-up request, so the server
+must be scaled to zero until then (deploy, don't wake it).
 
 ```
 export ECOSIM_LLM_BASE_URL=https://<ws>--ecosim-vllm-serve.modal.run/v1
@@ -274,9 +282,9 @@ modal app list                                                  # check: both ap
 
 `--verify-thinking-off` runs `scripts/verify_thinking_off.py` right after the warm-up and stops the run on a FAIL
 (then: stop the app, report; the 8B cannot enter Test 1 until it passes). `--smoke 16` runs the first two listed
-prompts on 16 steps each into a separate folder before any full pass, and uses the smoke's seconds per step for
-the first gate. If the options in §6 are not built, run those two by hand **before** the `run` line, and expect to
-pay for the idle seconds in between.
+prompts on 16 steps each into `results/test1-dev/smoke/` before any full pass, and uses the smoke's seconds per step
+for the first gate. The run prints one line per smoke and per pass, `NOT RUN: <names>` for what the gate skipped,
+and exits 3 with `STOPPED:` if the meter or the thinking check stopped it.
 
 Check: the sidecar's served model id is the 8B; vLLM's maximum concurrency line; completion tokens per step are close
 to the 30B's (a much larger number means thinking is on).
@@ -295,13 +303,29 @@ modal app list                                                  # last check: no
 `decide` prints the table and the choice. The choice is not open to discussion after this point: if it looks wrong,
 that is a finding to report, not a reason to pick another prompt.
 
-**Freeze.** Set `PROMPT_VARIANT` in `opera_replay.py` to the choice (§6), commit, merge, run the full suite, then
+**Freeze.** Set `PROMPT_VARIANT` in `opera_replay.py` to the choice (§6), commit, merge, run the full suite, add
+`"PROMPT_VARIANT"` to `CONSTANTS["ecosim/evaluation/opera_replay.py"]` in `tools/freeze_prompt.py` if it is not there
+yet (until then the runner itself compares the constant with the frozen commit's), then
 `python3 tools/freeze_prompt.py freeze --model-setting 'qwen3-8b={"chat_template_kwargs":{"enable_thinking":false}}'`.
 Record §7 in the pre-registration **before** any test-user run.
 
 ## 6. Changes needed in files this lane could not edit
 
-All in `ecosim/evaluation/opera_replay.py` and `ecosim_replay.py` (lane `claude-fix-test1`), except the last.
+**Status: built** in `ecosim/evaluation/opera_replay.py` and `ecosim_replay.py` (lane `claude-fix-test1`), tested in
+`tests/evaluation/test_opera_replay.py`. How each item came out, where it differs from the text below:
+- Item 1: as written. `score --prompt-variant NAME` picks the files; a score that mixes variants is refused, and so
+  is any variant other than `PROMPT_VARIANT` when scoring test users.
+- Item 2: as written, plus the prepared-prompt files (`prepare`, §5) so the build can be done before the server
+  exists. Measured: 339 steps x 5 variants build in well under a minute on an idle machine with 4 processes.
+- Item 3: the warm-up uses a client with a 300 s timeout and a 600 s deadline. It is billed (the clock starts with
+  it) and recorded as `warm_seconds` in the first sidecar of the invocation, outside the inference window.
+- Item 4: the gate's expected cost is the last complete pass's inference dollars; before the first full pass there
+  is a gate only after a smoke (its seconds per step x 339 x the rate).
+- Item 5: done; `prompt_dev.fill_scroll_px` is now redundant (it sets the same values) and can be removed.
+- Item 6: `PROMPT_VARIANT = "control"` is in `opera_replay.py`, which is in `FROZEN_FILES`. `tools/freeze_prompt.py`
+  does not hash it yet: add `"PROMPT_VARIANT"` to its `CONSTANTS["ecosim/evaluation/opera_replay.py"]` list.
+
+The original list, in `ecosim/evaluation/opera_replay.py` and `ecosim_replay.py`, except the last:
 
 1. **`--prompt-variant NAME [NAME ...]`** on `run`, choices `prompts.PROMPT_VARIANTS`, default `control`; more than
    one name, or any name other than the frozen one, only with `--dev`. `prepare_step` takes `prompt_variant` and
