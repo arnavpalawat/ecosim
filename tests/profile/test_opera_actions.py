@@ -162,6 +162,46 @@ def test_predicted_type():
         M.predicted_type(Action("click", target="e-00000000"), obs)
 
 
+@pytest.mark.parametrize("role,name,want", [
+    ("textbox", "Search Amazon", "search"), ("searchbox", "Search", "search"), ("combobox", "Search or jump to", "search"),
+    ("button", "Go", "search"), ("button", " go ", "search"), ("button", "Search", "search"),
+    ("textbox", "Email address", "click_other"), ("textbox", "Quantity", "click_other"),
+    ("link", "Go", "click_other"), ("button", "Go to cart", "click_other"), ("link", "Search results", "click_other"),
+    ("button", "Add to Cart", "click_purchase"), ("button", "Submit", "click_purchase"),   # purchase wins, as before
+    ("link", "Alpha", "click_other"), ("button", "", "click_other"),
+])
+def test_one_click_rule_types_search_controls_like_the_truth(role, name, want):
+    assert M.click_type(NS(role=role, name=name)) == want
+
+
+def test_a_predicted_click_on_a_search_control_is_typed_search_like_the_truth_row():
+    page = ("<title>T</title><main><input type='text' name='nav.q' aria-label='Search Amazon'>"
+            "<button>Go</button><a href='/a'>Alpha</a></main>")
+    obs = read_html(page, url="https://shop.example/")
+    by = {e.name: e for e in obs.elements}
+    for name, want in (("Search Amazon", "search"), ("Go", "search"), ("Alpha", "click_other")):
+        assert M.predicted_type(Action("click", target=by[name].id), obs) == want
+    # the truth side types the recorded search clicks (box, Go button) as search too
+    assert M.truth_type({"action_type": "click", "click_type": "search"}) == "search"
+    assert M.truth_type({"action_type": "click", "click_type": "suggested_term"}) == "search"
+    assert M.truth_type({"action_type": "click", "click_type": "product_link"}) == "click_other"
+
+
+def test_history_wording_names_what_an_unnamed_click_was():
+    assert M.unnamed_phrase("click:product_option") == "unnamed product option"
+    assert M.unnamed_phrase("click:review") == "unnamed review or rating control"
+    assert M.unnamed_phrase("click:nothing_known") == "unnamed page element"
+
+
+def test_a_search_with_no_recorded_text_has_no_text_not_an_empty_string(monkeypatch):
+    rows = [row("click", "suggested_term", semantic_id="a_term"), row("scroll")]
+    monkeypatch.setattr(M._loader, "steps", lambda sid, columns=None, data_dir=None: rows)
+    M._session_history.cache_clear()
+    hist = M.history_items("s", len(rows))
+    assert hist[0].action.type == "search" and hist[0].action.text is None  # the prompt would otherwise print = ""
+    M._session_history.cache_clear()
+
+
 def test_merge_rare():
     assert M.merge_rare({"a": 20, "b": 19}) == {"a": "a", "b": "other"}
 
@@ -188,9 +228,11 @@ def test_history_items(monkeypatch):
     hist = M.history_items("s", len(rows))
     assert [x.index for x in hist] == [0, 1, 2, 4, 6]
     assert hist[0].action.type == "scroll_to" and hist[0].detail == {"direction": "up", "pixels": 40}
+    assert hist[0].role == "page"  # reads "scroll_to page ...", not "scroll_to section ..." (no section ids in static pages)
     assert (hist[1].action.type, hist[1].role, hist[1].name, hist[1].resolved) == ("click", "link", "Alpha", True)
     assert (hist[2].role, hist[2].name, hist[2].resolved, hist[2].action.target) == ("button", "", False, None)
     assert hist[3].action.type == "search" and hist[3].action.text == "lamp" and hist[3].role == "textbox"
+    assert hist[2].kind == "click:purchase" and hist[1].kind == "click:product_link"
     assert hist[4].action.type == "back"
     assert [x.index for x in M.history_items("s", 2)] == [0, 1]
     M._session_history.cache_clear()

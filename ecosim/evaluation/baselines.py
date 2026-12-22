@@ -35,6 +35,8 @@ def blank_row(entry: dict) -> dict:
         "matchable": None, "matched": None, "invalid": False, "error": None,
         "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0, "latency_s": 0.0, "usd": 0.0,
         "truncated": None, "prompt_commit": None,
+        "attempts": 0, "transport_retried": False, "transport_failed": False, "served_model": None,
+        "prompt_variant": None,
     }
 
 

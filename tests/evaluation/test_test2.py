@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from freeze_fixture import build_tree
+
 from ecosim.evaluation import scorer, test2
 from ecosim.simulation import episode_logger
 
@@ -595,19 +597,7 @@ def test_plan_shows_both_reuse_factors_and_what_is_left_for_the_checker():
 def frozen_root(tmp_path, freeze=True):
     """A miniature repo holding every file the freeze tool hashes, and (optionally) a freeze record of it."""
     fp = test2._freeze_tool()
-    root = tmp_path / "repo"
-    for rel in fp.FILES + ["ecosim/profile/priors/a.json"]:
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(f"# {rel}\n")
-    src = {"ecosim/evaluation/opera_replay.py": "MAX_TOKENS = 700\nDECODE_SEED = 1\ndef prepare_step(x):\n    return 1\n"
-                                                "def _prompt_history(x):\n    return 2\ndef call_step(x):\n    return 3\n",
-           "ecosim/profile/opera_adapter.py": "CAP_TOKENS = 8000\n",
-           "ecosim/simulation/baseline.py": '_DEFAULT_SESSION = {"max_tokens": 700, "temperature": 0.7}\n',
-           "ecosim/infrastructure/llm_client.py": "class Client:\n    def complete(self):\n        return 1\n"}
-    for rel, text in src.items():
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text)
-    (root / "docs").mkdir()
+    root = build_tree(fp, tmp_path / "repo")
     if freeze:
         c = fp.compute(root)
         (root / fp.FROZEN_PATH).write_text(json.dumps({"commit": "f" * 40, "content_hash": fp.content_hash(c), **c}))
@@ -625,11 +615,16 @@ def test_a_matching_freeze_is_accepted_and_reported_with_or_without_dev(tmp_path
 @pytest.mark.parametrize("rel, change, named", [
     ("ecosim/cognition/prompts.py", lambda s: s + "drift\n", "file ecosim/cognition/prompts.py: changed"),
     ("stores/tamsin-hollow/goals.json", lambda s: s + "drift\n", "stores/tamsin-hollow/goals.json"),
-    ("ecosim/simulation/baseline.py", lambda s: s.replace("0.7", "0.9"), "_DEFAULT_SESSION"),
-    ("ecosim/evaluation/opera_replay.py", lambda s: s.replace("return 3", "return 4"), "call_step")])
+    ("ecosim/simulation/baseline.py", lambda s: s.replace("0.7", "0.9"), "_DEFAULT_SESSION: changed"),
+    ("ecosim/evaluation/opera_replay.py", lambda s: s.replace('return "call_step"', "return 4"), "call_step: changed"),
+    ("ecosim/evaluation/opera_replay.py", lambda s: s.replace('"control"', '"replay"'), "PROMPT_VARIANT: changed"),
+    ("ecosim/evaluation/opera_replay.py", lambda s: s.replace("def call_step", "def ask"), "symbol call_step not found"),
+    ("ecosim/evaluation/test2.py", lambda s: s.replace("PERSONA_SEED = 1", "PERSONA_SEED = 2"), "PERSONA_SEED: changed")])
 def test_a_drifted_prompt_is_refused_naming_what_drifted_even_with_dev(tmp_path, dev, rel, change, named):
     root = frozen_root(tmp_path)
-    (root / rel).write_text(change((root / rel).read_text()))
+    before = (root / rel).read_text()
+    assert change(before) != before
+    (root / rel).write_text(change(before))
     with pytest.raises(test2.Test2Error, match="differ from the freeze") as e:
         test2.check_prompt_freeze(dev, root=root)
     assert named in str(e.value)

@@ -12,7 +12,9 @@ Output is constrained with the server's JSON-schema support (``response_format: 
 locally against the schema (type / required / enum / nested properties / items). Failure handling:
 - 429, 5xx, timeouts and connection errors: retried with exponential backoff (honours ``Retry-After``).
 - Invalid JSON or schema-invalid output: one retry (at ``temperature >= 0.3`` and with a different seed,
-  ``stable_hash(seed, "retry", 2)``, so it is not a repeat of the same request), then ``LLMOutputError``.
+  ``stable_hash(seed, "retry", 2)``, so it is not a repeat of the same request), then ``LLMOutputError``. Pass
+  ``content_retry=False`` for the one-greedy-prediction replay (Test 1): an invalid reply raises ``LLMOutputError`` at
+  once, with no second request. Transport retries (above) resend the same request either way.
 - One deadline (``deadline_s``, default 180 s, monotonic) covers every attempt of a call, backoff waits included;
   when it passes, ``LLMDeadlineError`` is raised.
 - Usage sums every attempt, because every attempt is billed. An error raised after a billed attempt carries the
@@ -54,6 +56,7 @@ class LLMError(Exception):
     billed when the error was raised (``None`` if nothing was billed)."""
 
     usage: "Usage | None" = None
+    transport_retries: int = 0  # resends of the same request before the error was raised
 
 
 class LLMConfigError(LLMError):
@@ -79,12 +82,15 @@ class Usage:
     cached_tokens: int = 0  # subset of prompt_tokens served from the prefix cache
     completion_tokens: int = 0
     latency_s: float = 0.0  # wall time of all attempts, including retries and backoff waits
-    attempts: int = 1
+    attempts: int = 1  # model replies received (a content retry makes it 2); transport retries are not counted here
+    transport_retries: int = 0  # resends of the same request after a timeout, connection error, 429 or 5xx
+    served_model: str | None = None  # the model id the server says answered (response ``model``), for audit
 
     def __add__(self, o: "Usage") -> "Usage":
         return Usage(self.prompt_tokens + o.prompt_tokens, self.cached_tokens + o.cached_tokens,
                      self.completion_tokens + o.completion_tokens, self.latency_s + o.latency_s,
-                     self.attempts + o.attempts)
+                     self.attempts + o.attempts, self.transport_retries + o.transport_retries,
+                     o.served_model or self.served_model)
 
 
 @dataclass(frozen=True)
@@ -158,9 +164,9 @@ class Client:
         k = self.config.api_key
         return text.replace(k, "<redacted>") if k else text
 
-    def _post(self, body: dict, deadline: float | None = None) -> tuple[dict, float]:
+    def _post(self, body: dict, deadline: float | None = None, retries: list | None = None) -> tuple[dict, float]:
         """One HTTP round trip with transient-error retries. Returns (response json, seconds spent). ``deadline`` is
-        a ``time.monotonic()`` value; past it, ``LLMDeadlineError``."""
+        a ``time.monotonic()`` value; past it, ``LLMDeadlineError``. ``retries`` (a list) gets one item per resend."""
         url = self.config.base_url + "/chat/completions"
         headers = {"Content-Type": "application/json"}
         if self.config.api_key:
@@ -191,6 +197,8 @@ class Client:
                 raise LLMRequestError(f"gave up after {attempt + 1} attempts; last error: {err}") from None
             if deadline is not None and time.monotonic() + wait >= deadline:
                 raise LLMDeadlineError(f"deadline passed while retrying; last error: {err}") from None
+            if retries is not None:
+                retries.append(attempt)
             time.sleep(wait)
         raise AssertionError("unreachable")
 
@@ -198,12 +206,13 @@ class Client:
     def complete(self, messages: list[dict], schema: dict, *, max_tokens: int, temperature: float = 0.0,
                  name: str = "response", meter: Any = None, allocation: str | None = None,
                  est_prompt_tokens: int | None = None, seed: int | None = None,
-                 deadline_s: float | None = None) -> tuple[dict, Usage]:
+                 deadline_s: float | None = None, content_retry: bool = True) -> tuple[dict, Usage]:
         """Schema-constrained chat completion. ``seed`` (when not None) is sent as the OpenAI-compatible ``seed``
         field, for reproducible sampling (2.5). If ``meter`` and ``allocation`` are given (a ``spend.Meter``), the
         call reserves its worst-case cost first (raises ``BudgetExceeded`` before any request is sent) and then
         settles the real usage. The retry after an invalid output uses ``stable_hash(seed, "retry", 2)`` as its seed.
-        ``deadline_s`` (default: the client's) bounds the whole call."""
+        ``deadline_s`` (default: the client's) bounds the whole call. ``content_retry=False`` makes an invalid reply
+        final (``LLMOutputError`` after the first reply), so a caller that needs exactly one greedy prediction gets it."""
         deadline = time.monotonic() + (self.deadline_s if deadline_s is None else deadline_s)
         res = None
         if meter is not None:
@@ -213,8 +222,9 @@ class Client:
                 est_prompt_tokens = sum(len(str(m.get("content", ""))) for m in messages) // 3 + 50
             res = meter.reserve(allocation, meter.estimate_usd(est_prompt_tokens, max_tokens, allocation))
         total = Usage(attempts=0)
+        retried = 0  # transport resends over the whole call, also when it failed
         try:
-            for try_no in range(2):
+            for try_no in range(2 if content_retry else 1):
                 body = {
                     **(self.config.extra_body or {}),
                     "model": self.config.model, "messages": messages, "max_tokens": max_tokens,
@@ -224,11 +234,18 @@ class Client:
                 }
                 if seed is not None:
                     body["seed"] = seed if try_no == 0 else stable_hash(seed, "retry", try_no + 1)
-                resp, secs = self._post(body, deadline)
+                resent: list = []
+                try:
+                    resp, secs = self._post(body, deadline, resent)
+                except LLMError:
+                    retried += len(resent)
+                    raise
+                retried += len(resent)
                 u = resp.get("usage") or {}
                 det = u.get("prompt_tokens_details") or {}
                 total = total + Usage(int(u.get("prompt_tokens") or 0), int(det.get("cached_tokens") or 0),
-                                      int(u.get("completion_tokens") or 0), secs, 1)
+                                      int(u.get("completion_tokens") or 0), secs, 1, len(resent),
+                                      resp.get("model") if isinstance(resp.get("model"), str) else None)
                 try:
                     text = resp["choices"][0]["message"]["content"]
                     parsed = json.loads(text)
@@ -238,10 +255,12 @@ class Client:
                 except (KeyError, IndexError, TypeError, ValueError) as e:  # JSONDecodeError is a ValueError
                     last = f"{type(e).__name__}: {self._scrub(str(e))[:200]}"
             else:
-                raise LLMOutputError(f"invalid output after retry: {last}")
+                raise LLMOutputError(f"invalid output{' after retry' if content_retry else ''}: {last}")
         except BaseException as e:
-            if isinstance(e, LLMError) and total.attempts:
-                e.usage = total
+            if isinstance(e, LLMError):
+                e.transport_retries = retried
+                if total.attempts:
+                    e.usage = total
             if res is not None:
                 meter.settle(res, total) if total.attempts else meter.release(res)
             raise

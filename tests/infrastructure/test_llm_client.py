@@ -35,7 +35,7 @@ class Fake:
                     self.end_headers()
                     self.wfile.write(b"oops")
                     return
-                out = json.dumps({"choices": [{"message": {"content": content}}],
+                out = json.dumps({"model": "served-id", "choices": [{"message": {"content": content}}],
                                   "usage": {"prompt_tokens": 100, "completion_tokens": 7,
                                             "prompt_tokens_details": {"cached_tokens": 64}}}).encode()
                 self.send_response(200)
@@ -243,3 +243,30 @@ def test_one_deadline_covers_all_attempts(fake):
     # the per-call override
     with pytest.raises(LLMDeadlineError):
         client(f, deadline_s=60).complete([], SCHEMA, max_tokens=5, deadline_s=0.0)
+
+
+def test_content_retry_off_makes_the_first_invalid_reply_final(fake):
+    f = fake([(200, "{not json"), (200, '{"action":"leave","n":2}')])
+    with pytest.raises(LLMOutputError) as e:
+        client(f).complete([], SCHEMA, max_tokens=5, seed=42, content_retry=False)
+    assert len(f.requests) == 1 and f.requests[0][1]["temperature"] == 0.0 and f.requests[0][1]["seed"] == 42
+    assert e.value.usage.attempts == 1 and e.value.usage.prompt_tokens == 100  # the one reply was billed
+    assert "after retry" not in str(e.value)
+    # the default is unchanged: one content retry at temperature >= 0.3
+    f2 = fake([(200, "{not json"), (200, '{"action":"leave","n":2}')])
+    out, u = client(f2).complete([], SCHEMA, max_tokens=5)
+    assert out["action"] == "leave" and u.attempts == 2 and f2.requests[1][1]["temperature"] >= 0.3
+
+
+def test_transport_retries_resend_the_same_request_and_are_counted(fake):
+    f = fake([(500, ""), (429, "")])
+    out, u = client(f).complete([], SCHEMA, max_tokens=5, seed=7, content_retry=False)
+    assert out["action"] == "click" and u.attempts == 1 and u.transport_retries == 2
+    assert len(f.requests) == 3 and f.requests[0][1] == f.requests[1][1] == f.requests[2][1]  # identical bodies
+    out, u = client(fake()).complete([], SCHEMA, max_tokens=5)
+    assert u.transport_retries == 0 and u.served_model == "served-id"  # the server's own model id, for the audit
+    # a call that gave up reports how many resends it made, with no billed usage
+    f3 = fake([(500, "")] * 10)
+    with pytest.raises(LLMRequestError) as e:
+        client(f3, max_retries=2).complete([], SCHEMA, max_tokens=5)
+    assert e.value.transport_retries == 2 and e.value.usage is None

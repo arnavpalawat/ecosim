@@ -138,4 +138,12 @@ out, never guessed.
   was a plan to read something already on screen, repeated turn after turn. The system text now says what is on screen
   has been read, and the seen block gains the two code-built lines in §3 item 4a.
 
+- **2026-12-22 (prompt variants, before the Test 1 freeze):** `build_messages(..., prompt_variant=)` picks one of
+  `PROMPT_VARIANTS`: `control` (the default: everything above, byte for byte), `static_page` (four system lines
+  rewritten for a page shown whole with no carried state), `action_guide` (one added system line that says what each
+  action type does), `scroll_runs` ("So far" shows two or more scrolls in a row as one line with a count and the
+  distance, from `HistoryItem.scroll_px`), `replay` (all three). They are candidates for the OPeRA replay prompt
+  only; the live session never passes the parameter. `system_text(variant, prompt_variant)` returns the system
+  message of a combination. Protocol and selection rule: `docs/prompt-dev.md`.
+
 Out of scope for 2.3: calling the model, retries, the session loop (2.5), log format (2.4), OPeRA history mapping (5.2).
