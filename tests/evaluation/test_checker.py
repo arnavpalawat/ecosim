@@ -5,12 +5,19 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from ecosim.evaluation import checker as C
 from ecosim.infrastructure.llm_client import Usage
 from ecosim.infrastructure.spend import BudgetExceeded
+
+
+# run_crowd checks that the prompt commit is the current commit (orchestrator.check_prompt_commit)
+PC = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True,
+                    cwd=Path(__file__).resolve().parent).stdout.strip()
 
 
 def run(coro):
@@ -106,6 +113,106 @@ def test_report_maths_by_version():
     json.dumps(rep)
 
 
+# ---------------------------------------------------------------- review fixes (quick)
+
+def b_rec(i, steps=3, forked_at=None, end="checkout", first=True):
+    r = rec(i, "B", end, first)
+    r["steps"] = [{"step": k} for k in range(steps)]
+    r["forked_from"] = None if forked_at is None else {"session_id": f"c/p{i}/A", "step": forked_at}
+    return r
+
+
+class _NullBrowser:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+def test_relabelled_never_exposed_copies_are_detected_and_left_out_of_the_sample(monkeypatch):
+    never, exposed, plain = b_rec(1, 3, forked_at=3), b_rec(2, 6, forked_at=3), b_rec(3, 3)
+    assert C.is_relabelled_copy(never) and not C.is_relabelled_copy(exposed) and not C.is_relabelled_copy(plain)
+    assert not C.is_relabelled_copy(rec(4, "A"))
+    seen = {}
+
+    async def fake_steps(store, records, **kw):
+        seen["ids"] = [r["session_id"] for r in records]
+        return C.StepCheck()
+    monkeypatch.setattr(C, "check_steps", fake_steps)
+    pop = [b_rec(i, 3, forked_at=3) for i in range(40)] + [b_rec(100 + i, 6, forked_at=3) for i in range(20)] \
+        + [rec(200 + i, "A") for i in range(20)]
+    rep = run(C.check(None, pop, llm=None, frac=0.5, mode="steps", checker_model="m", seed=7, pool="edits (2 files)"))
+    assert rep["sample"]["excluded_relabelled"] == 40 and rep["sample"]["population"] == 40
+    assert not any(i.startswith("c/p") and int(i.split("/p")[1].split("/")[0]) < 40 for i in seen["ids"])
+    assert rep["sample"]["seed"] == 7 and rep["sample"]["frac"] == 0.5 and rep["sample"]["mode"] == "steps"
+    assert rep["sample"]["pool"] == "edits (2 files)"
+    assert "excluded_relabelled: 40" in C.render_markdown(rep) and "seed: 7" in C.render_markdown(rep)
+
+
+def test_a_browser_exception_in_one_session_does_not_lose_the_others(monkeypatch):
+    async def fake_session(env, rec, llm, **kw):
+        if rec["session_id"].endswith("p1/A"):
+            raise RuntimeError("page crashed")
+        return C.SessionStepCheck(rec["session_id"], rec["page_version"],
+                                  steps=[{"step": 0, "crowd_type": "click_other", "checker_type": "click_other",
+                                          "type_match": True, "exact_match": True}])
+    monkeypatch.setattr(C, "_check_session", fake_session)
+    recs = [rec(i, "A") for i in range(4)]
+    sc = run(C.check_steps(None, recs, llm=None, concurrency=2, browser_factory=_NullBrowser, apply_fn=lambda *a: None))
+    assert len(sc.sessions) == 3 and [f["session_id"] for f in sc.failed] == ["c/p1/A"]
+    assert "RuntimeError: page crashed" in sc.failed[0]["error"]
+    rep = C.agreement_report(sc, checker_model="m")
+    assert rep["steps"]["all"]["sessions"] == 3 and rep["failed"][0]["session_id"] == "c/p1/A"
+    assert "Sessions that raised (1" in C.render_markdown(rep)
+
+
+def test_outcome_mode_also_collects_a_sessions_exception(monkeypatch):
+    calls = []
+
+    async def fake_run_session(browser, llm, persona, cfg, **kw):
+        calls.append(cfg.seed)
+        if cfg.seed == 1:
+            raise RuntimeError("boom")
+        return {"outcome": {"end": "leave", "first_step": False, "add_to_cart": False},
+                "usage": {"calls": 1, "usd": 0.0}, "steps": [{}]}
+    recs = []
+    for i in range(3):
+        r = rec(i, "A")
+        r.update(seed=i, persona=None, edit=None, entry_path="/index.html", variant="full")
+        r["outcome"].update(add_to_cart=False)
+        recs.append(r)
+
+    async def no_changed(*a):
+        return None
+    monkeypatch.setattr("ecosim.simulation.orchestrator.compute_changed_ids", no_changed)
+    store = type("S", (), {"slug": "x"})()
+    oc = run(C.check_outcomes(store, recs, llm=None, model="m", prompt_commit="p", concurrency=1,
+                              browser_factory=_NullBrowser, apply_fn=lambda *a: type("V", (), {"url": "http://x",
+                              "close": lambda self: None})(), run_session=fake_run_session))
+    assert len(oc.rows) == 2 and len(oc.failed) == 1 and oc.failed[0]["session_id"] == "c/p1/A"
+
+
+def test_the_cli_takes_seed_fraction_mode_and_pool_and_refuses_unfinished_stages(tmp_path, capsys, monkeypatch):
+    def plain(path):
+        return [json.loads(x) for x in open(path) if x.strip()]
+    monkeypatch.setattr("ecosim.simulation.episode_logger.read_jsonl", plain)
+    base = [rec(i, "A") for i in range(30)]
+    edit = [b_rec(100 + i, 3, forked_at=3) for i in range(10)] + [b_rec(200 + i, 6, forked_at=3) for i in range(10)]
+    (tmp_path / "baseline.jsonl").write_text("".join(json.dumps(r) + "\n" for r in base))
+    (tmp_path / "baseline.done.json").write_text("{}")
+    (tmp_path / "edit-x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in edit))
+    with pytest.raises(SystemExit, match="edit-x.done.json"):
+        C.load_pool(tmp_path, "baseline,edits")                                  # an unfinished stage is not sampled
+    (tmp_path / "edit-x.done.json").write_text("{}")
+    recs, used = C.load_pool(tmp_path, "baseline,edits")
+    assert len(recs) == 50 and len(used) == 2
+    assert C.main(["--dir", str(tmp_path), "--pool", "baseline,edits", "--checker-model", "m", "--dry-run",
+                   "--sample-seed", "3", "--fraction", "0.5", "--mode", "both"]) == 0
+    out = capsys.readouterr().out
+    assert "10 relabelled never-exposed copies excluded" in out and "seed 3, fraction 0.5, mode both" in out
+
+
 # ---------------------------------------------------------------- the real browser (slow)
 
 slow = pytest.mark.slow
@@ -122,7 +229,7 @@ def crowd(tmp_path_factory):
     store = load_store("tamsin-hollow")
     out = tmp_path_factory.mktemp("crowd") / "crowd.jsonl"
     run(O.run_crowd(store, {"A": None}, sample(3, 0), llm=FakeLLM(lambda pg, n: shopper(pg)), crowd_id="chk",
-                    out_path=out, model="fake", prompt_commit="abc1234", seed=3, concurrency=3))
+                    out_path=out, model="fake", prompt_commit=PC, seed=3, concurrency=3))
     recs = list(read_jsonl(out))
     assert len(recs) == 3 and all(r["outcome"]["end"] == "checkout" for r in recs)
     return store, recs
@@ -213,14 +320,14 @@ def test_free_running_outcomes(crowd):
     store, recs = crowd
     from tests.policy.test_llm_policy import FakeLLM, shopper
     oc = run(C.check_outcomes(store, recs, llm=FakeLLM(lambda pg, n: shopper(pg)), model="fake-checker",
-                              prompt_commit="abc1234", concurrency=3))
+                              prompt_commit=PC, concurrency=3))
     assert len(oc.rows) == 3 and oc.stopped is None and oc.steps == 21
     rep = C.agreement_report(None, oc, checker_model="fake-checker")
     assert rep["outcomes"]["all"]["all_three"]["k"] == 3 and rep["outcomes"]["A"]["end"]["rate"] == 1.0
     # a checker that leaves at once disagrees on everything that matters
     oc2 = run(C.check_outcomes(store, recs, llm=FakeLLM(lambda pg, n: {"state": {"stage": "explore", "beliefs": [],
               "doubts": [], "intention": "x"}, "action": {"type": "leave"}}), model="fake-checker",
-              prompt_commit="abc1234", concurrency=3))
+              prompt_commit=PC, concurrency=3))
     assert C.agreement_report(None, oc2, checker_model="m")["outcomes"]["all"]["end"]["k"] == 0
 
 
@@ -229,3 +336,13 @@ def test_check_contract_end_to_end(crowd):
     store, recs = crowd
     rep = run(C.check(store, recs, llm=checker_llm(), frac=0.5, mode="steps", checker_model="fake", concurrency=2))
     assert rep["sample"]["population"] == 3 and rep["sample"]["sampled"] >= 1 and rep["steps"]["all"]["steps"] >= 7
+
+
+@pytest.mark.xfail(strict=True, reason="TODO(shopper-memory): the checker replay does not feed the shopper-memory "
+                   "tracker into build_messages yet; it depends on the other lane's llm_policy API. Remove this "
+                   "xfail when _check_session takes and feeds the tracker, so the crowd and the checker see the "
+                   "same prompt.")
+def test_check_session_feeds_the_shopper_memory_tracker():
+    import inspect
+    sig = inspect.signature(C._check_session)
+    assert "memory" in sig.parameters or "tracker" in sig.parameters

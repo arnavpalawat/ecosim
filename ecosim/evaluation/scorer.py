@@ -36,6 +36,10 @@ INVARIANCE_BOUNDS = (100, 300)  # §4c
 ENDS = ("leave", "step_cap", "checkout", "error")
 ENDS_ALL = ENDS + ("other",)    # any ending outside the known four is counted as "other", never dropped
 PILOT_PAIRS = 100               # §4: every edit comparison runs at least this many pairs
+NULL_PAIRS = 300                # §4a requested pairs
+DETERMINISM_PAIRS = 50
+MIN_SHARE_4A = 0.90             # A6: 4a needs at least 90% of its requested pairs (270 of 300, 45 of 50) or is incomplete
+LOW_EXPOSURE = 0.10             # A6: a neutral edit with a smaller exposed share is labelled "low exposure"
 PRICE_EDIT = "hide-price"       # §4b criterion 3: this defect must be one of the passes
 STORE_SLUG = "tamsin-hollow"
 PRICE_PATTERN = r"price|\$|\bcost|shipping|discount|\bsale\b|compare|\bdeal|\bfree\b"
@@ -46,6 +50,10 @@ Pair = tuple[int, int]
 
 class DuplicateSessions(ValueError):
     """Two selected sessions on one side share a pairing key. Never resolved by file order."""
+
+
+class ExtraRecords(ValueError):
+    """Sessions are on disk for personas the stage never attempted (A6): an error, never silently included."""
 
 
 class MixedProvenance(ValueError):
@@ -128,6 +136,15 @@ def _label(rec: dict) -> str:
     return v if e is None else f"{v}:{e}"
 
 
+def min_pairs_4a(requested: int) -> int:
+    """A6: the fewest scored pairs a 4a check needs (90% of what it asked for, rounded up)."""
+    return math.ceil(MIN_SHARE_4A * requested - 1e-9)
+
+
+def _pid(rec: dict) -> str:
+    return (rec.get("persona") or {}).get("persona_id")
+
+
 def _matcher(spec: Selector, edit: Optional[str] = None, side: str = "b") -> Callable[[dict], bool]:
     """str -> page_version; dict -> every field equal (None means must be None); callable -> itself.
 
@@ -187,11 +204,16 @@ def _endings(c: Counter) -> dict:
     return d
 
 
-def funnel(records: Iterable[dict]) -> dict[str, Funnel]:
-    """Per page version (label 'A', 'B', or 'B:<edit>'): the descriptive funnel over ALL sessions, errors included."""
+def funnel(records: Iterable[dict], baseline_crowd: Optional[str] = None) -> dict[str, Funnel]:
+    """Per page version (label 'A', 'B', or 'B:<edit>'): the descriptive funnel over ALL sessions, errors included.
+    With ``baseline_crowd`` given, only that crowd is 'A' / 'B:<edit>'; every other crowd (the determinism and null
+    re-runs) gets its own row, ``<crowd_id> (A)``, so the baseline is never pooled with its own re-runs."""
     groups: dict[str, list[dict]] = {}
     for r in records:
-        groups.setdefault(_label(r), []).append(r)
+        lab = _label(r)
+        if baseline_crowd is not None and r.get("crowd_id") != baseline_crowd:
+            lab = f"{r.get('crowd_id')} ({lab})"
+        groups.setdefault(lab, []).append(r)
     result = {}
     for label in sorted(groups):
         rs = groups[label]
@@ -240,6 +262,9 @@ class PairSet:
     matched_errors_b: int = 0
     models: tuple = ()        # distinct ``model`` / ``prompt_commit`` values over every selected session (one each)
     prompt_commits: tuple = ()
+    attempted: Optional[int] = None       # personas the stage attempted (given by the runner), else None
+    attempted_errors_a: int = 0           # A sessions among the attempted that ended in error (incl. never forked)
+    never_forked_errors_a: int = 0        # of those, the ones with no B session at all (the baseline errored)
 
     @property
     def n(self) -> int:
@@ -247,6 +272,10 @@ class PairSet:
 
     @property
     def error_share_a(self) -> Optional[float]:
+        """Share of A sessions that errored. With the attempted set known (A6) this covers EVERY attempted persona,
+        including those whose baseline errored and so were never forked (they have no B session to pair with)."""
+        if self.attempted is not None:
+            return _rate(self.attempted_errors_a, self.n_a)
         return _rate(self.matched_errors_a, self.n_matched)
 
     @property
@@ -272,11 +301,14 @@ class PairSet:
                 "errors_b": self.errors_b, "duplicate_sessions": self.duplicates, "error_rule": "pairs with an errored side are dropped",
                 "models": list(self.models), "prompt_commits": list(self.prompt_commits),
                 "matched": self.n_matched, "matched_errors_a": self.matched_errors_a,
-                "matched_errors_b": self.matched_errors_b, "unusable": self.unusable}
+                "matched_errors_b": self.matched_errors_b, "unusable": self.unusable,
+                "attempted": self.attempted, "attempted_errors_a": self.attempted_errors_a,
+                "baseline_errors_never_forked": self.never_forked_errors_a}
 
 
 def pairs(records: Iterable[dict], a: Selector = "A", b: Selector = "B", outcome: str = "first_step", *,
-          edit: Optional[str] = None, match: str = "persona_seed", exposed_only: bool = False) -> PairSet:
+          edit: Optional[str] = None, match: str = "persona_seed", exposed_only: bool = False,
+          attempted: Optional[Iterable[str]] = None) -> PairSet:
     """Pair sessions of selection ``a`` with selection ``b``.
 
     ``match='persona_seed'`` pairs on (persona_id, seed) (shared seeds); ``'persona'`` pairs on persona_id only (A/A
@@ -284,6 +316,8 @@ def pairs(records: Iterable[dict], a: Selector = "A", b: Selector = "B", outcome
     ``DuplicateSessions`` if two selected sessions on one side share a key, ``ValueError`` if a session is on both
     sides, and ``MixedProvenance`` if the selected sessions used more than one model or prompt commit.
     ``exposed_only`` keeps pairs whose B session has ``first_exposure_step`` set: a SECONDARY breakdown only.
+    ``attempted``: the persona ids the stage attempted (A6). Side A is cut to them, and a B session for any other
+    persona raises ``ExtraRecords``; the A4 error share then covers every attempted persona.
     """
     if match not in ("persona_seed", "persona"):
         raise ValueError("match must be 'persona_seed' or 'persona'")
@@ -291,6 +325,13 @@ def pairs(records: Iterable[dict], a: Selector = "A", b: Selector = "B", outcome
     fa, fb = _matcher(a, edit, "a"), _matcher(b, edit, "b")
     sel_a = [r for r in recs if fa(r)]
     sel_b = [r for r in recs if fb(r)]
+    att = None if attempted is None else set(attempted)
+    if att is not None:
+        extra = sorted({_pid(r) for r in sel_b if _pid(r) not in att})
+        if extra:
+            raise ExtraRecords(f"{len(extra)} sessions on side B are for personas the stage did not attempt "
+                               f"(e.g. {extra[0]}); delete them or re-run: extra records are never scored")
+        sel_a = [r for r in sel_a if _pid(r) in att]
     shared = {r.get("session_id") for r in sel_a} & {r.get("session_id") for r in sel_b}
     shared.discard(None)
     if shared:
@@ -336,7 +377,9 @@ def pairs(records: Iterable[dict], a: Selector = "A", b: Selector = "B", outcome
                    errors_a=sum(_errored(r) for r in sel_a), errors_b=sum(_errored(r) for r in sel_b),
                    duplicates=0, error_rule="exclude", n_matched=len(keys),
                    matched_errors_a=sum(_errored(ia[k]) for k in keys),
-                   matched_errors_b=sum(_errored(ib[k]) for k in keys), models=models, prompt_commits=pcs)
+                   matched_errors_b=sum(_errored(ib[k]) for k in keys), models=models, prompt_commits=pcs,
+                   attempted=None if att is None else len(att), attempted_errors_a=sum(_errored(r) for r in sel_a),
+                   never_forked_errors_a=sum(1 for k in ia if k not in ib and _errored(ia[k])))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -413,18 +456,20 @@ def _steps_to_first(ps: PairSet) -> dict:
 
 
 def compare(records: Iterable[dict], a: Selector, b: Selector, *, edit: str, match: str = "persona_seed",
-            n_boot: int = 10000, seed: int = 0) -> Comparison:
+            n_boot: int = 10000, seed: int = 0, attempted: Optional[Iterable[str]] = None) -> Comparison:
     """B - A on the primary outcome (all pairs), with secondary outcomes and the exposure breakdown. ``edit`` is
     required: B is narrowed to that one edit, so a comparison never pools several edits' sessions."""
     if not edit:
         raise ValueError("compare needs an explicit edit name")
     recs = list(records)
     outcome = "first_step"
-    ps = pairs(recs, a, b, outcome, edit=edit, match=match)
-    sec = {o: effect(pairs(recs, a, b, o, edit=edit, match=match).pairs, o, 0.95, n_boot, seed) for o in SECONDARY}
+    att = None if attempted is None else list(attempted)
+    ps = pairs(recs, a, b, outcome, edit=edit, match=match, attempted=att)
+    sec = {o: effect(pairs(recs, a, b, o, edit=edit, match=match, attempted=att).pairs, o, 0.95, n_boot, seed)
+           for o in SECONDARY}
     nb = len(ps.b_records)
     exposed = sum(1 for r in ps.b_records if r.get("first_exposure_step") is not None)
-    exp_ps = pairs(recs, a, b, outcome, edit=edit, match=match, exposed_only=True)
+    exp_ps = pairs(recs, a, b, outcome, edit=edit, match=match, exposed_only=True, attempted=att)
     notes = []
     if ps.errors_a or ps.errors_b:
         notes.append(f"{ps.errors_a + ps.errors_b} error sessions ({ps.errors_a} on A, {ps.errors_b} on B); "
@@ -434,7 +479,8 @@ def compare(records: Iterable[dict], a: Selector, b: Selector, *, edit: str, mat
     return Comparison(
         a=str(a), b=str(b), edit=edit, match=match, primary=effect(ps.pairs, outcome, 0.95, n_boot, seed),
         secondary=sec, steps_to_first_step=_steps_to_first(ps), pairing=ps.counts(),
-        exposure={"b_sessions_paired": nb, "b_exposed": exposed, "share_exposed": _rate(exposed, nb)},
+        exposure={"b_sessions_paired": nb, "b_exposed": exposed, "b_never_exposed": nb - exposed,
+                  "share_exposed": _rate(exposed, nb)},
         exposed_only=effect(exp_ps.pairs, outcome, 0.95, n_boot, seed) if exp_ps.n else None, notes=notes)
 
 
@@ -453,27 +499,36 @@ class NullSymmetryResult:
     verdict: str
     effect: Effect
     pairing: dict
+    requested: int = NULL_PAIRS
+    required: int = 0                # A6: pairs needed before it can pass (90% of requested)
+    incomplete: bool = False         # fewer scored pairs than required: not a pass, not a fail
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 def aa_null_symmetry(records: Iterable[dict], a: Selector, b: Selector, *, match: str = "persona",
-                     n_boot: int = 10000, seed: int = 0) -> NullSymmetryResult:
+                     n_boot: int = 10000, seed: int = 0, requested: int = NULL_PAIRS,
+                     attempted: Optional[Iterable[str]] = None) -> NullSymmetryResult:
     """§4a: two-sided exact binomial on the A-only / B-only split of the unedited re-run. Pass iff p >= 0.05.
 
     Pairs on persona alone (``match='persona'``) because the pre-registered re-run uses fresh seeds. ``a`` and ``b``
     have no defaults: scope both by ``crowd_id`` (the re-run must not be pooled with the baseline)."""
-    ps = pairs(records, a, b, "first_step", match=match)
+    ps = pairs(records, a, b, "first_step", match=match, attempted=attempted)
     p = stats.null_symmetry_test(ps.pairs)
     e = effect(ps.pairs, "first_step", 0.95, n_boot, seed)
-    ok = ps.n > 0 and p >= 0.05 and not ps.unusable
-    verdict = ps.unusable_text if ps.unusable else "no pairs: cannot pass" if ps.n == 0 else (
+    need = min_pairs_4a(requested)
+    incomplete = ps.n < need
+    ok = ps.n > 0 and not incomplete and p >= 0.05 and not ps.unusable
+    verdict = ps.unusable_text if ps.unusable else (
+        f"incomplete ({ps.n} scored pairs of {requested} requested; A6 needs at least {need}): not a pass"
+        if incomplete else (
         ("pass (pipeline check: zero discordant pairs on the first-step outcome; this passes the test but says "
          "nothing about the shopper's own noise)" if e.n01 + e.n10 == 0 else "pass") if ok
-        else "fail (the unedited crowd differs from itself: Phase 4 stops)")
+        else "fail (the unedited crowd differs from itself: Phase 4 stops)"))
     return NullSymmetryResult(n=ps.n, n01=e.n01, n10=e.n10, p_value=p if ps.n else None, threshold=0.05,
-                              passed=ok, verdict=verdict, effect=e, pairing=ps.counts())
+                              passed=ok, verdict=verdict, effect=e, pairing=ps.counts(), requested=requested,
+                              required=need, incomplete=incomplete and not ps.unusable)
 
 
 @dataclass
@@ -485,24 +540,33 @@ class DeterminismResult:
     sequence_rate: Optional[float]
     verdict: str
     pairing: dict
+    requested: int = DETERMINISM_PAIRS
+    required: int = 0                # A6: 90% of requested
+    incomplete: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def determinism_rate(records: Iterable[dict], a: Selector, b: Selector, *, match: str = "persona_seed"
+def determinism_rate(records: Iterable[dict], a: Selector, b: Selector, *, match: str = "persona_seed",
+                     requested: int = DETERMINISM_PAIRS, attempted: Optional[Iterable[str]] = None
                      ) -> DeterminismResult:
     """§4a determinism: same page, same seed. Share of pairs whose first_step outcome differs, and share whose whole
     action sequence (type and target at every step) differs. Reported both; no pass/fail in the pre-registration."""
-    ps = pairs(records, a, b, "first_step", match=match)
+    ps = pairs(records, a, b, "first_step", match=match, attempted=attempted)
     od = sum(1 for x, y in ps.pairs if x != y)
     sd = sum(1 for x, y in zip(ps.a_records, ps.b_records) if _path(x) != _path(y))
     n = ps.n
-    verdict = ps.unusable_text if ps.unusable else "no pairs" if n == 0 else (
-        "deterministic: 0 pairs differ" if sd == 0 else
-        f"nondeterministic: {sd} of {n} action sequences differ; part of every comparison's noise")
+    need = min_pairs_4a(requested)
+    incomplete = n < need
+    verdict = ps.unusable_text if ps.unusable else (
+        f"incomplete ({n} scored pairs of {requested} requested; A6 needs at least {need}): not a pass"
+        if incomplete else "no pairs" if n == 0 else (
+            "deterministic: 0 pairs differ" if sd == 0 else
+            f"nondeterministic: {sd} of {n} action sequences differ; part of every comparison's noise"))
     return DeterminismResult(n=n, outcome_differs=od, outcome_rate=_rate(od, n), sequence_differs=sd,
-                             sequence_rate=_rate(sd, n), verdict=verdict, pairing=ps.counts())
+                             sequence_rate=_rate(sd, n), verdict=verdict, pairing=ps.counts(), requested=requested,
+                             required=need, incomplete=incomplete and not ps.unusable)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -591,13 +655,25 @@ class DefectResult:
     incomplete: bool = False         # fewer pairs than required: never interpreted, never a pass
     underpowered: bool = False       # the pair cap bound the sample size
     sample_size: Optional[dict] = None
+    outcome: str = "first_step"      # the outcome this test was scored on (A6: the mechanical check uses add_to_cart)
+    outcome_why: str = ""            # why that outcome, printed in the report
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
+OUTCOME_WORDS = {"first_step": "first-step", "add_to_cart": "add-to-cart"}
+MECHANICAL_OUTCOME = "add_to_cart"
+MECHANICAL_PAIRS = 100           # A6: fixed
+MECHANICAL_WHY = ("A6: scored on the add-to-cart rate because `remove-add-to-cart` removes only that button; the "
+                  "first-step outcome also counts option selects and checkout controls, which remain, so it cannot "
+                  "move by construction. One-sided, expected down, alpha 0.05, a fixed 100 pairs, outside the Holm "
+                  "family.")
+
+
 def _defect(ps: PairSet, edit: Optional[str], threshold: Optional[float], passed: bool, e: Effect, p: float,
-            ss: Optional["SampleSize"] = None) -> DefectResult:
+            ss: Optional["SampleSize"] = None, outcome: str = "first_step", outcome_why: str = "") -> DefectResult:
+    word = OUTCOME_WORDS[outcome]
     req, under = _required(ss), bool(ss and ss.underpowered)
     incomplete = ps.n_matched < req           # pairs RUN (errored ones included), not pairs scored
     direction = e.diff is not None and e.diff < 0
@@ -606,35 +682,48 @@ def _defect(ps: PairSet, edit: Optional[str], threshold: Optional[float], passed
     elif incomplete:
         v, passed = f"incomplete ({ps.n_matched} of {req} required pairs run): not interpreted", False
     elif passed:
-        v = "pass: first-step rate fell significantly"
+        v = f"pass: {word} rate fell significantly"
     elif e.diff is not None and e.diff > 0 and e.p_b_higher <= 0.05:
         v = "fail: rate moved the WRONG way (higher on the edited page)"
     else:
         v = "fail: no significant fall"
+    if outcome_why:
+        v += f" [outcome: {outcome}; {outcome_why}]"
     if under and not ps.unusable and not incomplete and not passed:
         v += (f"; underpowered: the pair cap ({ss.cap}) bound the sample size (the formula wanted {ss.inflated_n}), "
               "so a real fall may have been missed")
     return DefectResult(edit=edit, n=ps.n, effect=e, p_value=p, threshold=threshold, passed=passed, verdict=v,
-                        direction_ok=direction, expected="first-step rate down (B lower)", pairing=ps.counts(),
+                        direction_ok=direction, expected=f"{word} rate down (B lower)", pairing=ps.counts(),
                         required_n=req, incomplete=incomplete, underpowered=under,
-                        sample_size=ss.to_dict() if ss else None)
+                        sample_size=ss.to_dict() if ss else None, outcome=outcome, outcome_why=outcome_why)
 
 
 def defect_test(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", *,
                 sample_size: Optional["SampleSize"] = None, match: str = "persona_seed", n_boot: int = 10000,
-                seed: int = 0) -> DefectResult:
+                seed: int = 0, attempted: Optional[Iterable[str]] = None) -> DefectResult:
     """§4b: one-sided exact McNemar at 0.05, expected direction B lower, on ONE named edit. Used for the mechanical
     check (tested alone); the behavioural defects are one Holm family (``defect_family``)."""
     if not edit:
         raise ValueError("defect_test needs an explicit edit name")
-    ps = pairs(records, a, b, "first_step", edit=edit, match=match)
+    ps = pairs(records, a, b, "first_step", edit=edit, match=match, attempted=attempted)
     e = effect(ps.pairs, "first_step", 0.95, n_boot, seed)
     return _defect(ps, edit, 0.05, ps.n > 0 and e.p_b_lower <= 0.05, e, e.p_b_lower, sample_size)
 
 
-def mechanical_check(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", **kw) -> DefectResult:
-    """§4b mechanical check (plumbing only; must pass; reported separately; a fixed 100 pairs)."""
-    return defect_test(records, edit, a, b, **kw)
+def mechanical_check(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", *,
+                     match: str = "persona_seed", n_boot: int = 10000, seed: int = 0,
+                     sample_size: Optional["SampleSize"] = None,
+                     attempted: Optional[Iterable[str]] = None) -> DefectResult:
+    """§4b mechanical check (plumbing only; must pass; reported separately; a fixed 100 pairs), amendment A6: scored on
+    the ADD-TO-CART rate, one-sided (B lower), alpha 0.05, outside the Holm family. ``remove-add-to-cart`` removes
+    only the Add to cart button, so the first-step outcome (which also counts option selects and checkout controls)
+    cannot fall by construction. ``sample_size`` is accepted for call compatibility and ignored: the count is fixed."""
+    if not edit:
+        raise ValueError("mechanical_check needs an explicit edit name")
+    ps = pairs(records, a, b, MECHANICAL_OUTCOME, edit=edit, match=match, attempted=attempted)
+    e = effect(ps.pairs, MECHANICAL_OUTCOME, 0.95, n_boot, seed)
+    return _defect(ps, edit, 0.05, ps.n > 0 and e.p_b_lower <= 0.05, e, e.p_b_lower, None,
+                   MECHANICAL_OUTCOME, MECHANICAL_WHY)
 
 
 @dataclass
@@ -652,13 +741,14 @@ class DefectFamily:
 
 def defect_family(records: Iterable[dict], edits: list[str], a: Selector = "A", b: Selector = "B", *,
                   sample_sizes: Optional[dict] = None, match: str = "persona_seed", n_boot: int = 10000,
-                  seed: int = 0) -> DefectFamily:
+                  seed: int = 0, attempted: Optional[dict] = None) -> DefectFamily:
     """§4b: Holm across the behavioural defects at 0.05. ``passed`` is Holm's step-down decision; ``threshold`` is the
     level the edit was tested at, or None if an earlier step failed so it was never tested. An unusable or
     incomplete edit enters Holm with p = 1 and cannot pass."""
     recs = list(records)
     ssz = sample_sizes or {}
-    sets = {ed: pairs(recs, a, b, "first_step", edit=ed, match=match) for ed in edits}
+    att = attempted or {}
+    sets = {ed: pairs(recs, a, b, "first_step", edit=ed, match=match, attempted=att.get(ed)) for ed in edits}
     effs = {ed: effect(sets[ed].pairs, "first_step", 0.95, n_boot, seed) for ed in edits}
     ok = {ed: sets[ed].n_matched >= _required(ssz.get(ed)) and not sets[ed].unusable for ed in edits}
     ps_ = [(effs[ed].p_b_lower if ok[ed] else 1.0) for ed in edits]
@@ -693,6 +783,7 @@ class InvarianceResult:
     incomplete: bool = False
     holm_adjusted: bool = True
     sample_size: Optional[dict] = None
+    low_exposure: bool = False       # exposed share below 10%: most B sessions are unchanged baseline copies
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -726,23 +817,28 @@ def _invariance(ps: PairSet, edit: Optional[str], cls: str, fail_thr: Optional[f
         v += (f"; underpowered: the pair cap ({ss.cap}) bound the sample size (the formula wanted {ss.inflated_n})")
     if not holm_adjusted:
         v += "; single test, NOT Holm-adjusted across the three edits"
+    share = _rate(exposed, ps.n)
+    low = share is not None and share < LOW_EXPOSURE
+    if low:
+        v = (f"low exposure: mostly unchanged sessions ({exposed} of {ps.n} B sessions saw the change; the rest are "
+             f"the baseline sessions relabelled, so agreement here is largely by construction): " + v)
     return InvarianceResult(
         edit=edit, n=ps.n, classification=cls, verdict=v, effect=e, p_two_sided=e.p_two_sided,
         fail_threshold=fail_thr, tost={"equivalent": t.equivalent, "p_lower": t.p_lower, "p_upper": t.p_upper,
                                        "estimate": _num(t.estimate), "se": _num(t.se)},
         margin=MARGIN, pipeline_check=pipeline and not ps.unusable, exposed_share=_rate(exposed, ps.n),
         underpowered=under, required_n=req, pairing=ps.counts(), incomplete=incomplete and not ps.unusable,
-        holm_adjusted=holm_adjusted, sample_size=ss.to_dict() if ss else None)
+        holm_adjusted=holm_adjusted, sample_size=ss.to_dict() if ss else None, low_exposure=low)
 
 
 def invariance_test(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", *,
                     sample_size: Optional["SampleSize"] = None, match: str = "persona_seed", n_boot: int = 10000,
-                    seed: int = 0) -> InvarianceResult:
+                    seed: int = 0, attempted: Optional[Iterable[str]] = None) -> InvarianceResult:
     """§4c on ONE named edit at 0.05. NOT Holm-adjusted (the verdict says so); the pre-registered classification
     is ``invariance_family``."""
     if not edit:
         raise ValueError("invariance_test needs an explicit edit name")
-    ps = pairs(records, a, b, "first_step", edit=edit, match=match)
+    ps = pairs(records, a, b, "first_step", edit=edit, match=match, attempted=attempted)
     e = effect(ps.pairs, "first_step", 0.95, n_boot, seed)
     return _invariance(ps, edit, stats.classify_invariance(ps.pairs, 0.05, MARGIN, 0.05), 0.05, e, sample_size,
                        holm_adjusted=False)
@@ -759,12 +855,13 @@ class InvarianceFamily:
 
 def invariance_family(records: Iterable[dict], edits: list[str], a: Selector = "A", b: Selector = "B", *,
                       sample_sizes: Optional[dict] = None, match: str = "persona_seed", n_boot: int = 10000,
-                      seed: int = 0) -> InvarianceFamily:
+                      seed: int = 0, attempted: Optional[dict] = None) -> InvarianceFamily:
     """§4c with A3: TOST +/-5 points; fail (Holm over the family at 0.05, two-sided) takes precedence; zero
     discordant pairs counts as a pass, labelled a pipeline check. Unusable or incomplete edits enter Holm with p = 1."""
     recs = list(records)
     ssz = sample_sizes or {}
-    sets = {ed: pairs(recs, a, b, "first_step", edit=ed, match=match) for ed in edits}
+    att = attempted or {}
+    sets = {ed: pairs(recs, a, b, "first_step", edit=ed, match=match, attempted=att.get(ed)) for ed in edits}
     ok = {ed: sets[ed].n_matched >= _required(ssz.get(ed)) and not sets[ed].unusable for ed in edits}
     pv = [(stats.mcnemar_exact(sets[ed].pairs, "two-sided") if ok[ed] else 1.0) for ed in edits]
     flags = stats.holm(pv, FAMILY_ALPHA)
@@ -921,20 +1018,29 @@ def go_no_go(results: dict, *, warning_explained: bool = False) -> GoReport:
     knob: the alphas, margins and the hide-price requirement are the pre-registered ones."""
     cs: list[Criterion] = []
 
-    aa = results.get("aa")
+    aa, det = results.get("aa"), results.get("determinism")
     if aa is None:
         cs.append(Criterion(1, "4a null symmetry passes", False, "not run"))
     else:
-        cs.append(Criterion(1, "4a null symmetry passes", bool(aa.passed),
-                            f"exact binomial p = {aa.p_value:.3f} on {aa.n01} B-only vs {aa.n10} A-only "
-                            f"(pass needs p >= 0.05): {aa.verdict}" if aa.p_value is not None else aa.verdict))
+        # A6: n > 0 is not enough: 90% of the requested pairs must have been scored, for BOTH 4a checks
+        det_bad = det is None or getattr(det, "incomplete", False) or det.n == 0
+        ok1 = bool(aa.passed) and not aa.incomplete and aa.n >= aa.required and not det_bad
+        why = (f"exact binomial p = {aa.p_value:.3f} on {aa.n01} B-only vs {aa.n10} A-only "
+               f"(pass needs p >= 0.05; {aa.n} of {aa.requested} pairs scored, at least {aa.required} needed): "
+               f"{aa.verdict}" if aa.p_value is not None else aa.verdict)
+        if det is None:
+            why += "; determinism check not run, so 4a is not complete"
+        elif det_bad:
+            why += f"; determinism check incomplete: {det.verdict}"
+        cs.append(Criterion(1, "4a null symmetry passes", ok1, why))
 
     me = results.get("mechanical")
     if me is None:
         cs.append(Criterion(2, "mechanical check passes", False, "not run"))
     else:
         cs.append(Criterion(2, "mechanical check passes", bool(me.passed),
-                            f"one-sided p = {me.p_value:.4f} at threshold {me.threshold:g}, n = {me.n}: {me.verdict}"))
+                            f"scored on {me.outcome}; one-sided p = {me.p_value:.4f} at threshold {me.threshold:g}, "
+                            f"n = {me.n}: {me.verdict}"))
 
     df = results.get("defects")
     if df is None:
@@ -999,6 +1105,7 @@ class Report:
     models: list = field(default_factory=list)            # distinct values in the records (derived, never typed in)
     prompt_commits: list = field(default_factory=list)
     not_run: list = field(default_factory=list)           # pre-registered pieces with no (or incomplete) data
+    comparisons: dict = field(default_factory=dict)       # edit -> Comparison: paired secondary outcomes, exposure
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1006,7 +1113,8 @@ class Report:
 
 def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[str] = None,
           determinism_crowd: Optional[str] = None, sample_sizes: Optional[dict] = None,
-          roles: Optional[dict] = None, n_boot: int = 10000, seed: int = 0) -> Report:
+          roles: Optional[dict] = None, n_boot: int = 10000, seed: int = 0, attempted: Optional[dict] = None,
+          requested: Optional[dict] = None) -> Report:
     """The pre-registered Test 2 analysis of ``records``. Everything else is fixed: outcome, alphas, margins, error
     rule, pairing keys, and the edit names (read from the store's manifest unless ``roles`` is given).
 
@@ -1015,8 +1123,13 @@ def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[st
     are their own crowds (``aa_crowd`` with fresh seeds, ``determinism_crowd`` with the same seeds). A family is only
     scored when ALL its edits have sessions; otherwise it is listed in ``Report.not_run``.
     ``sample_sizes``: ``{edit: SampleSize}`` from the pilots; it sets each edit's required pairs and the
-    "underpowered" flag."""
+    "underpowered" flag.
+    ``attempted``: ``{"aa": ids, "determinism": ids, <edit>: ids}``, the persona ids each stage attempted (A6). When
+    given, each stage is scored on exactly those personas and a session for any other persona raises
+    ``ExtraRecords``. ``requested``: ``{"aa": n, "determinism": n}``, the pairs 4a asked for (A6 minimum n)."""
     recs = list(records)
+    att = dict(attempted or {})
+    req = dict(requested or {})
     roles = roles or edit_roles()
     ssz = dict(sample_sizes or {})
     a_sel = {"crowd_id": baseline_crowd, "page_version": "A"}
@@ -1025,11 +1138,14 @@ def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[st
     nr: list[str] = []
     kw = dict(n_boot=n_boot, seed=seed)
     if aa_crowd is not None:
-        r["aa"] = aa_null_symmetry(recs, a_sel, {"crowd_id": aa_crowd, "page_version": "A"}, **kw)
+        r["aa"] = aa_null_symmetry(recs, a_sel, {"crowd_id": aa_crowd, "page_version": "A"},
+                                   requested=req.get("aa", NULL_PAIRS), attempted=att.get("aa"), **kw)
     else:
         nr.append("4a null symmetry (no re-run crowd)")
     if determinism_crowd is not None:
-        r["determinism"] = determinism_rate(recs, a_sel, {"crowd_id": determinism_crowd, "page_version": "A"})
+        r["determinism"] = determinism_rate(recs, a_sel, {"crowd_id": determinism_crowd, "page_version": "A"},
+                                            requested=req.get("determinism", DETERMINISM_PAIRS),
+                                            attempted=att.get("determinism"))
     else:
         nr.append("4a determinism (no re-run crowd)")
 
@@ -1038,7 +1154,7 @@ def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[st
 
     m = roles["mechanical"]
     if has(m):
-        r["mechanical"] = mechanical_check(recs, m, a_sel, b_sel, **kw)
+        r["mechanical"] = mechanical_check(recs, m, a_sel, b_sel, attempted=att.get(m), **kw)
     else:
         nr.append(f"4b mechanical check ({m}): not run")
     for key, edits, fam, label in (("defects", roles["defects"], defect_family, "4b behavioural defect"),
@@ -1047,14 +1163,31 @@ def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[st
         if miss:
             nr.append(f"{label}s: {', '.join(miss)} not run, so the Holm family is not scored")
         else:
-            r[key] = fam(recs, list(edits), a_sel, b_sel, sample_sizes={e: ssz[e] for e in edits if e in ssz}, **kw)
+            r[key] = fam(recs, list(edits), a_sel, b_sel, sample_sizes={e: ssz[e] for e in edits if e in ssz},
+                         attempted={e: att[e] for e in edits if e in att}, **kw)
     r["endings"] = ending_mix(recs, a_sel)
     r["coherence"] = persona_coherence(recs, a_sel, seed=seed)
     r["go"] = go_no_go(r)
-    return Report(funnels=funnel(recs), results=r, sample_sizes=ssz,
+    cmp_: dict = {}
+    for e in [m] + list(roles["defects"]) + list(roles["invariance"]):
+        if has(e):
+            cmp_[e] = compare(recs, a_sel, b_sel, edit=e, attempted=att.get(e), **kw)
+    return Report(funnels=funnel(recs, baseline_crowd), results=r, comparisons=cmp_, sample_sizes=ssz,
                   models=sorted({str(x.get("model")) for x in recs if x.get("model") is not None}),
                   prompt_commits=sorted({str(x.get("prompt_commit")) for x in recs
                                          if x.get("prompt_commit") is not None}), not_run=nr)
+
+
+KNOWN_LIMITS = (   # docs/PREREGISTRATION.md section 7, verbatim
+    "41 test users means wide intervals. Small differences between models may not be resolvable. The non-inferiority "
+    "rule then falls back to the best model.",
+    "Teacher forcing hides compounding errors. Free-running realism isn't tested here.",
+    "OPeRA is Amazon. The mock store is one small store. A text reader can't see purely visual edits.",
+    "Test 2 shows the crowd is **sensible**, not **realistic**.",
+    "Sample sizes in 4b and 4c depend on the measured noise. With a noisy backend they'll hit their caps (250 and "
+    "300), and the results will be reported as underpowered. That's the price of the $20 budget.",
+    "One mock store and one baseline crowd: every Test 2 comparison shares the same 500 personas.",
+)
 
 
 def _pct(x: Optional[float], digits: int = 1) -> str:
@@ -1119,8 +1252,8 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
         a = R["aa"]
         L += ["## 4a. Does the unedited crowd agree with itself?", "",
               f"- Verdict: **{a.verdict}**.",
-              f"- {a.n} pairs; {a.n01} moved only on the re-run, {a.n10} only on the baseline; exact binomial "
-              f"p = {_p(a.p_value)} (pass needs 0.05 or more).",
+              f"- {a.n} pairs scored of {a.requested} requested (at least {a.required} needed); {a.n01} moved only on "
+              f"the re-run, {a.n10} only on the baseline; exact binomial p = {_p(a.p_value)} (pass needs 0.05 or more).",
               f"- Difference in first-step rate (re-run minus baseline): {_pts(a.effect.diff)}, "
               f"{_int_ci(a.effect.ci)}. {CI_LABEL}.",
               f"- Discordance: {_pct(a.effect.discordance)}.", _pairing_line(a.pairing), ""]
@@ -1128,12 +1261,13 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
         d = R["determinism"]
         L += ["### Determinism (same page, same seed)", "",
               f"- {d.verdict}.",
+              f"- {d.n} pairs scored of {d.requested} requested (at least {d.required} needed).",
               f"- Pairs with a different first-step outcome: {d.outcome_differs} of {d.n} ({_pct(d.outcome_rate)}).",
               f"- Pairs with a different action sequence: {d.sequence_differs} of {d.n} ({_pct(d.sequence_rate)}).",
               _pairing_line(d.pairing), ""]
 
     def eff_line(e: Effect) -> str:
-        return (f"{e.n} pairs; first-step rate {_pct(e.rate_a)} to {_pct(e.rate_b)} ({_pts(e.diff)}, "
+        return (f"{e.n} pairs; {OUTCOME_WORDS.get(e.outcome, e.outcome)} rate {_pct(e.rate_a)} to {_pct(e.rate_b)} ({_pts(e.diff)}, "
                 f"{_int_ci(e.ci)}; {e.ci_label}); {e.n10} fell, {e.n01} rose, discordance {_pct(e.discordance)}")
 
     if "mechanical" in R or "defects" in R:
@@ -1141,7 +1275,8 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
         if "mechanical" in R:
             m = R["mechanical"]
             L += [f"- Mechanical check (remove Add to cart; plumbing only): **{m.verdict}**. {eff_line(m.effect)}; "
-                  f"one-sided p = {_p(m.p_value)}.", _pairing_line(m.pairing)]
+                  f"one-sided p = {_p(m.p_value)}.", f"  - Outcome used: **{m.outcome}**. {m.outcome_why}",
+                  _pairing_line(m.pairing)]
         if "defects" in R:
             for e, d in R["defects"].results.items():
                 lvl = (f"against the Holm level {d.threshold:.4f}" if d.threshold is not None
@@ -1185,6 +1320,28 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
         for c in g.criteria:
             L.append(f"{c.number}. {'PASS' if c.passed else 'NOT MET'}: {c.name}. {c.reason}")
         L += ["", f"**Overall: {g.overall}.** {g.note}", ""]
+    if report.comparisons:
+        L += ["## Per-edit detail (secondary: not part of any pre-registered verdict)", ""]
+        for e, c in report.comparisons.items():
+            ex = c.exposure
+            sec = c.secondary
+            L.append(f"- `{e}`: {c.primary.n} scored pairs.")
+            for o, word in (("add_to_cart", "add-to-cart"), ("leave", "leave")):
+                x = sec[o]
+                L.append(f"  - Paired {word} rate: {_pct(x.rate_a)} to {_pct(x.rate_b)} ({_pts(x.diff)}, "
+                         f"{_int_ci(x.ci)}); {x.n10} fell, {x.n01} rose.")
+            nb = ex["b_sessions_paired"]
+            L.append(f"  - Exposure: {ex['b_exposed']} of {nb} scored B sessions were forked at the edit "
+                     f"(exposed or diverged; {_pct(ex['share_exposed'])}), {ex['b_never_exposed']} never saw the "
+                     "change (their B session is the baseline session relabelled).")
+            if c.exposed_only is not None:
+                x = c.exposed_only
+                L.append(f"  - SECONDARY, exposed-only effect (selected on a post-exposure variable, so not "
+                         f"randomised and not a test): {x.n} pairs, first-step rate {_pct(x.rate_a)} to "
+                         f"{_pct(x.rate_b)} ({_pts(x.diff)}, {_int_ci(x.ci)}).")
+            else:
+                L.append("  - SECONDARY, exposed-only effect: no exposed pairs.")
+        L.append("")
     if report.not_run:
         L += ["## Not run", ""] + [f"- {x}" for x in report.not_run] + [""]
     if report.sample_sizes:
@@ -1193,5 +1350,6 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
             L.append(f"- {k}: discordance {_pct(s.discordance)} gives {s.n} pairs"
                      f"{'; the cap bound it: UNDERPOWERED' if s.underpowered else ''}.")
         L.append("")
+    L += ["## Known limits (pre-registration section 7)", ""] + [f"- {x}" for x in KNOWN_LIMITS] + [""]
     L += ["---", f"{MOCK_LABEL}. Shows the crowd is sensible, not that it is realistic."]
     return "\n".join(L) + "\n"

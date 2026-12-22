@@ -9,6 +9,9 @@ drifting. Nothing here feeds the go/no-go (pre-registration section 5): it repor
     report = agreement_report(sc, oc, checker_model=..., crowd_model=...)           # dict; render_markdown(report)
     report = await check(store, records, llm=llm, frac=0.10, mode="steps")           # the plan's check(logs, frac)
 
+CLI (``python -m ecosim.evaluation.checker --help``): takes the sample seed, fraction, mode and pool, runs the check on a
+finished Test 2 directory and writes a report that records all four (see ``main``).
+
 Two modes
 ---------
 * **Step agreement (teacher-forced).** Logs keep ``obs_hash`` only, never page text, so the exact observation is
@@ -22,6 +25,12 @@ Two modes
   check there; the steps before it still count. A step the crowd model itself failed (``action`` null) is excluded and
   counted. Steps copied from a baseline into a forked B session (``forked_from``) are replayed but not sent to the
   checker (``skip_copied=True``): they are the baseline session's own steps, checked once through its A record.
+* **Relabelled never-exposed B copies are not sampled.** A B record whose first ``len(steps)`` steps are all copied
+  from its baseline session (``forked_from.step >= len(steps)``, no model call of its own) is the A session under
+  another label; sampling it would spend a slot on a session the checker sees twice, at zero information. ``check``
+  drops them before ``choose_sample`` (``is_relabelled_copy``) and reports how many.
+* **One session's exception does not lose the others.** A browser or page error inside one session is collected in
+  ``failed`` (session id and error) and the remaining sessions finish; only ``BudgetExceeded`` stops the run.
 * **Outcome agreement (free-running).** The session is re-run end to end with the checker (``run_session``), same
   persona, seed, page version and edit, then ``first_step``, ``add_to_cart`` and ``end`` are compared. The crowd ran
   at temperature 0.7 and so did this (``temperature`` argument), so this compares two samplers, not argmax with
@@ -48,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import random
 import time
@@ -121,6 +131,12 @@ def choose_sample(records, frac: float = 0.10, seed: int = 0) -> list[dict]:
         for r in sorted(members, key=lambda r: _h(seed, r["session_id"]))[:take[k]]:
             chosen.add(r["session_id"])
     return [r for r in recs if r["session_id"] in chosen]
+
+
+def is_relabelled_copy(rec: dict) -> bool:
+    """A never-exposed B session: the baseline session's own steps relabelled as version B, with no step of its own."""
+    ff = rec.get("forked_from")
+    return bool(rec.get("page_version") == "B" and ff and ff.get("step", -1) >= len(rec.get("steps") or []))
 
 
 # ----------------------------------------------------------------------------------------------------- the client
@@ -246,6 +262,10 @@ async def _click_metric(page, store, act: Action) -> str:
 
 async def _check_session(env: _Env, rec: dict, llm, *, meter, allocation, max_tokens, temperature, skip_copied,
                          stop: asyncio.Event) -> SessionStepCheck:
+    # TODO(shopper-memory): the crowd's prompt now includes the shopper-memory tracker's text (the other lane's
+    # llm_policy wiring). This replay must feed the same tracker, step by step, into ``build_messages``, or the
+    # checker is asked a different question than the crowd was. Not done in this pass (it depends on that lane's
+    # API); ``test_check_session_feeds_the_shopper_memory_tracker`` is xfail(strict=True) so it cannot be forgotten.
     from ecosim.policy.llm_policy import stable_hash
     from ecosim.world.page_reader import read
     from ecosim.world.transitions import can_go_back, execute
@@ -343,8 +363,8 @@ async def check_steps(store, records, *, llm, edits=None, meter=None, allocation
                     sc = await _check_session(env, rec, llm, meter=meter, allocation=allocation,
                                               max_tokens=max_tokens, temperature=temperature,
                                               skip_copied=skip_copied, stop=stop)
-                except KeyError as e:
-                    res.failed.append({"session_id": rec["session_id"], "error": str(e)})
+                except Exception as e:                   # one session's browser/page error loses only that session
+                    res.failed.append({"session_id": rec["session_id"], "error": f"{type(e).__name__}: {e}"})
                     continue
                 res.sessions.append(sc)
         await asyncio.gather(*[asyncio.create_task(worker()) for _ in range(max(1, min(concurrency, len(todo))))])
@@ -417,8 +437,8 @@ async def check_outcomes(store, records, *, llm, model: str, prompt_commit: str,
                 except BudgetExceeded:
                     stop.set()
                     return
-                except KeyError as e:
-                    res.failed.append({"session_id": rec["session_id"], "error": str(e)})
+                except Exception as e:                   # one session's browser/page error loses only that session
+                    res.failed.append({"session_id": rec["session_id"], "error": f"{type(e).__name__}: {e}"})
                     continue
                 res.rows.append({"session_id": rec["session_id"], "page_version": rec["page_version"],
                                  "crowd": _outcome_view(rec["outcome"]), "checker": _outcome_view(out["outcome"])})
@@ -576,6 +596,14 @@ def render_markdown(rep: dict) -> str:
             out.append(f"| {v} | {b['sessions']} | " + " | ".join(
                 f"{_pct(b[k]['rate'])}{_ci(b[k]['ci95'])}" for k in ("end", "first_step", "add_to_cart", "all_three")) + " |")
         out.append("")
+    if rep.get("failed"):
+        out += [f"## Sessions that raised ({len(rep['failed'])}; the others finished)", ""]
+        out += [f"- `{f['session_id']}`: {f['error']}" for f in rep["failed"][:10]] + [""]
+    if rep.get("sample"):
+        sm = rep["sample"]
+        out += ["## Sample", "", "- " + ", ".join(f"{k}: {sm[k]}" for k in ("mode", "pool", "frac", "seed", "population",
+                                                                          "sampled", "excluded_relabelled", "by_version")
+                                                    if k in sm), ""]
     c = rep["cost"]
     out += ["## Cost", "", f"${c['usd']:.4f} over {c['checked_steps']} checked steps"
             + ("" if c["usd_per_step"] is None else f" (${c['usd_per_step']:.5f} per step)") + ".", ""]
@@ -586,14 +614,18 @@ def render_markdown(rep: dict) -> str:
 
 async def check(store, records, *, llm, frac: float = 0.10, mode: str = "steps", seed: int = 0, checker_model: str,
                 crowd_model: str | None = None, prompt_commit: str = "unknown", edits=None, meter=None,
-                allocation: str = "test2", **kw) -> dict:
+                allocation: str = "test2", pool: str | None = None, **kw) -> dict:
     """The plan's ``check(logs, frac) -> agreement``: sample, run the chosen mode(s) and report.
-    ``mode`` is ``"steps"``, ``"outcomes"`` or ``"both"``."""
+    ``mode`` is ``"steps"``, ``"outcomes"`` or ``"both"``. Relabelled never-exposed B copies are removed from the
+    population first. ``pool`` (a label for where the records came from) is written into the report with the seed,
+    fraction and mode."""
     if mode not in ("steps", "outcomes", "both"):
         raise ValueError("mode must be 'steps', 'outcomes' or 'both'")
-    recs = list(records)
+    allr = list(records)
+    recs = [r for r in allr if not is_relabelled_copy(r)]
     sample = choose_sample(recs, frac, seed)
-    info = {"frac": frac, "seed": seed, "population": len(recs), "sampled": len(sample),
+    info = {"mode": mode, "pool": pool, "frac": frac, "seed": seed, "population": len(recs),
+            "excluded_relabelled": len(allr) - len(recs), "sampled": len(sample),
             "by_version": dict(Counter(r["page_version"] for r in sample))}
     sc = oc = None
     if mode in ("steps", "both"):
@@ -611,3 +643,89 @@ def checker_client_from_env(*, thinking: bool = False, **kw) -> CheckerClient:
     (``enable_thinking`` and ``reasoning_effort``), see that file."""
     extra = {} if thinking else {"chat_template_kwargs": {"enable_thinking": False}}
     return CheckerClient(extra_body=extra, **kw)
+
+
+# ----------------------------------------------------------------------------------------------------- the CLI
+
+POOLS = ("baseline", "determinism", "null-symmetry", "edits")
+
+
+def load_pool(directory, pool: str) -> tuple[list[dict], list[str]]:
+    """The records of a finished Test 2 directory named by ``pool``: a comma list of ``baseline``, ``determinism``,
+    ``null-symmetry``, ``edits`` (every ``edit-*.jsonl``) or ``all``, or paths to ``.jsonl`` files. Refuses a stage
+    that has no ``.done.json`` (an incomplete stage is never sampled)."""
+    from pathlib import Path
+    from ecosim.simulation.episode_logger import read_jsonl
+    d = Path(directory)
+    files: list[Path] = []
+    for item in [x.strip() for x in pool.split(",") if x.strip()]:
+        if item == "all":
+            names = list(POOLS)
+        else:
+            names = [item]
+        for nm in names:
+            if nm == "edits":
+                files += sorted(d.glob("edit-*.jsonl"))
+            elif nm in POOLS:
+                files.append(d / f"{nm}.jsonl")
+            else:
+                files.append(Path(nm))
+    out, used = [], []
+    for f in dict.fromkeys(files):
+        if f.parent == d and not f.with_suffix("").with_suffix(".done.json").exists():
+            raise SystemExit(f"{f.name}: no {f.with_suffix('').name}.done.json (the stage did not finish); "
+                             "refusing to sample it")
+        out += list(read_jsonl(f))
+        used.append(str(f))
+    return out, used
+
+
+def main(argv=None) -> int:
+    import argparse
+    import sys
+    from pathlib import Path
+    ap = argparse.ArgumentParser(prog="python -m ecosim.evaluation.checker", description="Checker tier on a finished "
+                                 "Test 2 run (descriptive only; costs come out of the test2 allocation).")
+    ap.add_argument("--dir", default="results/test2", help="the Test 2 output directory")
+    ap.add_argument("--pool", default="baseline,edits", help="records to sample from: comma list of baseline, "
+                    "determinism, null-symmetry, edits, all, or .jsonl paths (default baseline,edits)")
+    ap.add_argument("--fraction", type=float, default=0.10)
+    ap.add_argument("--sample-seed", type=int, default=0, dest="seed")
+    ap.add_argument("--mode", choices=("steps", "outcomes", "both"), default="steps")
+    ap.add_argument("--checker-model", required=True)
+    ap.add_argument("--crowd-model", default=None)
+    ap.add_argument("--prompt-commit", default="unknown")
+    ap.add_argument("--concurrency", type=int, default=24)
+    ap.add_argument("--cold-start-seconds", type=float, default=0.0)
+    ap.add_argument("--out", default=None, help="report path stem (default <dir>/checker-<mode>)")
+    ap.add_argument("--dry-run", action="store_true", help="choose and print the sample; no model calls")
+    a = ap.parse_args(argv)
+    recs, used = load_pool(a.dir, a.pool)
+    pool_label = f"{a.pool} ({len(used)} files)"
+    if a.dry_run:
+        pop = [r for r in recs if not is_relabelled_copy(r)]
+        smp = choose_sample(pop, a.fraction, a.seed)
+        print(f"pool {pool_label}: {len(recs)} sessions, {len(recs) - len(pop)} relabelled never-exposed copies "
+              f"excluded, {len(smp)} sampled (seed {a.seed}, fraction {a.fraction}, mode {a.mode})")
+        return 0
+    from ecosim.infrastructure.spend import Meter
+    from ecosim.world import variants
+    from ecosim.world.store import load_store
+    store = load_store(recs[0]["store"] if recs and recs[0].get("store") else "tamsin-hollow")
+    names = sorted({r["edit"] for r in recs if r.get("edit")})
+    edits = {n: variants.load_edit(store.root / "edits" / f"{n}.edit.js") for n in names}
+    llm = checker_client_from_env()
+    rep = asyncio.run(check(store, recs, llm=llm, frac=a.fraction, mode=a.mode, seed=a.seed,
+                            checker_model=a.checker_model, crowd_model=a.crowd_model, prompt_commit=a.prompt_commit,
+                            edits=edits, meter=Meter(), pool=pool_label, concurrency=a.concurrency,
+                            cold_start_seconds=a.cold_start_seconds))
+    stem = Path(a.out) if a.out else Path(a.dir) / f"checker-{a.mode}"
+    stem.with_suffix(".json").write_text(json.dumps(rep, indent=2, default=str) + "\n")
+    stem.with_suffix(".md").write_text(render_markdown(rep))
+    print(f"wrote {stem.with_suffix('.md')} and {stem.with_suffix('.json')}")
+    return 0 if not rep.get("stopped") else 1
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())
