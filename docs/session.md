@@ -25,7 +25,7 @@ class SessionConfig:
     temperature: float = 0.7
     allocation: str = "test2"    # budget-meter allocation to charge
 
-async def run_session(browser, llm, persona, cfg, *, base_url, meter=None, resume_from=None) -> dict
+async def run_session(browser, llm, persona, cfg, *, base_url, meter=None, resume_from=None, executor=None) -> dict
 ```
 Returns one finished session record (`docs/logs.md`). It never writes files; the caller does.
 
@@ -34,15 +34,30 @@ Returns one finished session record (`docs/logs.md`). It never writes files; the
 2. `messages = build_messages(obs, persona, history, prev_state, variant=cfg.variant)`.
 3. `schema = step_schema(obs, can_go_back=await can_go_back(page))`.
 4. `llm.complete(messages, schema, max_tokens=cfg.max_tokens, temperature=cfg.temperature, seed=step_seed, meter=meter,
-   allocation=cfg.allocation)`, run in a worker thread (`asyncio.to_thread`), because the client is synchronous.
+   allocation=cfg.allocation)`, run in a worker thread (`loop.run_in_executor`), because the client is synchronous.
 5. `state, action = parse_step(...)`.
 6. `result = await execute(page, action, obs, store=cfg.store)`.
 7. `log.add_step(...)`, with `page_hash = variants.page_hash(store, edit, path)` and
    `exposed = cfg.changed is not None and variants.exposed(obs, cfg.changed)`.
 
-**Seeds:** `step_seed = stable_hash(cfg.seed, step_index)` (a documented, process-independent hash). The LLM client
-gains a `seed` parameter, passed through to the server. With the same seed, persona, page and server, a session is
+**Seeds:** `step_seed = stable_hash(cfg.seed, step_index, attempt)` (a documented, process-independent hash;
+`attempt` is 1 for the first ask of a step and 2 for the session loop's retry), so a retry is not a repeat of the same
+request. The LLM client gains a `seed` parameter, passed through to the server; its own retry after invalid JSON uses
+`stable_hash(seed, "retry", 2)` and `temperature >= 0.3`. With the same seed, persona, page and server, a session is
 meant to be reproducible. Pre-registration §4a's determinism check measures how true that is.
+
+**Usage and calls.** A call that fails is still billed. `LLMOutputError` (and any `LLMError` raised after a billed
+attempt) carries `.usage`; the session loop adds it to the step's usage and the session's dollar figure, so a failed
+step's record shows the tokens the server reported. A step's `attempts`, and `usage.calls` in the record, count **HTTP
+calls** (the client's own retry after invalid JSON counts), not session-loop attempts.
+
+**Deadline.** One call has one monotonic deadline (`Client(deadline_s=180)`, per-call `deadline_s=`) covering all its
+attempts and backoff waits. When it passes the client raises `LLMDeadlineError`, which the session loop retries like an
+invalid output.
+
+**Where model calls run.** `run_session(..., executor=None)` runs each blocking `llm.complete` in `executor` (default:
+the event loop's pool, min(32, cpus+4) threads, which is below the 16-in-flight floor on small machines). The crowd
+runners pass a dedicated `ThreadPoolExecutor(max_workers=concurrency + 4)`.
 
 **When a session ends:**
 - the shopper chooses `leave` → `end="leave"`;

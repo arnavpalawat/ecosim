@@ -3,11 +3,13 @@ Contract: docs/session.md section 1.
 
     stable_hash(*parts) -> int                                  process-independent hash, used for per-step seeds
     SessionConfig                                               everything one session needs besides browser/LLM/persona
-    await run_session(browser, llm, persona, cfg, *, base_url, meter=None, resume_from=None) -> dict
+    await run_session(browser, llm, persona, cfg, *, base_url, meter=None, resume_from=None, executor=None) -> dict
 
 One step: read the page, build the messages, ask the model (in a worker thread: the client is synchronous), parse,
 execute, log. A session ends when the shopper leaves, reaches the store's checkout page, takes ``max_steps`` actions,
 or the model/executor fails twice in a row on one step (``end="error"``). ``BudgetExceeded`` is never caught.
+``executor`` (a ``ThreadPoolExecutor``) is where the blocking model calls run; ``None`` is the loop's default pool,
+which is too small for 16+ calls in flight, so the crowd runners pass their own.
 
 The checkout page is ``store.facts["pages"]["checkout"]`` (the facts schema marks it explicitly). The check is made
 on the page the shopper is on, before each step and after each action, so a session that starts or is resumed on
@@ -19,8 +21,7 @@ the checkout page ends at once.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
+import functools
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -28,7 +29,7 @@ from urllib.parse import urlsplit
 from ecosim.cognition.mental_state import MentalState, StepOutputError
 from ecosim.cognition.prompts import HistoryItem, build_messages, parse_step, step_schema
 from ecosim.config.action_config import IllegalAction, StaleObservation
-from ecosim.infrastructure.llm_client import LLMOutputError, Usage
+from ecosim.infrastructure.llm_client import LLMDeadlineError, LLMOutputError, Usage, stable_hash
 from ecosim.infrastructure.spend import Prices
 from ecosim.simulation.episode_logger import SessionLog
 from ecosim.world import variants
@@ -39,20 +40,8 @@ from ecosim.world.transitions import can_go_back, execute
 __all__ = ["SessionConfig", "run_session", "stable_hash"]
 
 # Failures of one step that are retried once with a fresh read of the page.
-_RETRYABLE = (StepOutputError, LLMOutputError, IllegalAction, StaleObservation)
+_RETRYABLE = (StepOutputError, LLMOutputError, LLMDeadlineError, IllegalAction, StaleObservation)
 _ATTEMPTS = 2
-
-
-def stable_hash(*parts) -> int:
-    """A hash of ``parts`` that is the same in every process, on every machine and Python version.
-
-    Python's built-in ``hash()`` is randomised per process for ``str`` (PYTHONHASHSEED), so it cannot seed anything
-    that must reproduce. This is SHA-256 of the JSON encoding of ``parts`` (so ``(1, "2")`` and ``("1", 2)`` differ),
-    folded to a non-negative 31-bit integer, which every inference server accepts as a sampling seed.
-    ``parts`` must be JSON-serialisable (ints, strings, floats, bools, None, lists, dicts).
-    """
-    blob = json.dumps(parts, separators=(",", ":"), sort_keys=True, ensure_ascii=True).encode()
-    return int.from_bytes(hashlib.sha256(blob).digest()[:8], "big") % (2 ** 31)
 
 
 @dataclass(frozen=True)
@@ -88,11 +77,13 @@ def _add_usage(a: dict, u) -> dict:
     return {k: a[k] + v for k, v in _usage_dict(u).items()}
 
 
-async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: str, meter=None, resume_from=None) -> dict:
+async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: str, meter=None, resume_from=None,
+                      executor=None) -> dict:
     checkout = _key(cfg.store.facts["pages"]["checkout"])
     prices = meter.prices if meter is not None else Prices.from_env()
     spent = Usage()  # this session's own model usage, for the dollar figure
     persona_dict = persona.to_dict() if persona is not None else None
+    loop = asyncio.get_running_loop()
 
     if resume_from is None:
         page = await browser.open_page(base_url.rstrip("/") + "/" + cfg.entry_path.lstrip("/"))
@@ -119,20 +110,23 @@ async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: st
             if len(log) >= cfg.max_steps:
                 return finish("step_cap")
             step_index = len(log)
-            step_seed = stable_hash(cfg.seed, step_index)
             usage = {"prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0}
+            http_calls = 0   # what the step's ``attempts`` means: HTTP calls that were billed (or attempted)
             latency_ms = 0.0
             failure = None
             for attempt in range(1, _ATTEMPTS + 1):
+                step_seed = stable_hash(cfg.seed, step_index, attempt)  # a retry is not a repeat of the same request
                 obs = await read(page)  # fresh read on every attempt
                 back = await can_go_back(page)
                 messages = build_messages(obs, persona, history, state, variant=cfg.variant)
                 schema = step_schema(obs, can_go_back=back)
                 t0 = time.monotonic()
                 try:
-                    out, u = await asyncio.to_thread(
+                    http_calls += 1
+                    out, u = await loop.run_in_executor(executor, functools.partial(
                         llm.complete, messages, schema, max_tokens=cfg.max_tokens, temperature=cfg.temperature,
-                        seed=step_seed, meter=meter, allocation=cfg.allocation)
+                        seed=step_seed, meter=meter, allocation=cfg.allocation))
+                    http_calls += max(u.attempts, 1) - 1
                     usage = _add_usage(usage, u)
                     spent = spent + u
                     new_state, action = parse_step(out)
@@ -141,19 +135,24 @@ async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: st
                     break
                 except _RETRYABLE as e:
                     failure = f"{type(e).__name__}: {e}"
+                    eu = getattr(e, "usage", None)  # a failed call was still billed
+                    if eu is not None:
+                        usage = _add_usage(usage, eu)
+                        spent = spent + eu
+                        http_calls += max(eu.attempts, 1) - 1
                 finally:
                     latency_ms += (time.monotonic() - t0) * 1000
             path = urlsplit(obs.url).path
             page_hash = variants.page_hash(cfg.store, cfg.edit, path)
             if failure is not None:
                 log.add_failed_step(obs=obs, page_hash=page_hash, error=failure, usage=usage,
-                                    latency_ms=round(latency_ms), attempts=_ATTEMPTS,
+                                    latency_ms=round(latency_ms), attempts=http_calls,
                                     exposed=cfg.changed is not None and variants.exposed(obs, cfg.changed))
                 return finish("error")
             exposed = cfg.changed is not None and variants.exposed(obs, cfg.changed)
             info = result.info
             log.add_step(obs=obs, state=new_state, action=action, info=info, page_hash=page_hash, exposed=exposed,
-                         usage=usage, latency_ms=round(latency_ms), attempts=attempt)
+                         usage=usage, latency_ms=round(latency_ms), attempts=http_calls)
             history.append(HistoryItem(action, info.target_role, info.target_name, info.navigated,
                                        result.obs.title if info.navigated else None))
             state = new_state

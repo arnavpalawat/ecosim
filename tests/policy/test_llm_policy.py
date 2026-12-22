@@ -14,7 +14,7 @@ import pytest
 pytestmark = pytest.mark.slow  # drives a real browser; the quick suite skips it
 
 pytest.importorskip("playwright")
-from ecosim.infrastructure.llm_client import LLMOutputError, Usage, validate  # noqa: E402
+from ecosim.infrastructure.llm_client import LLMDeadlineError, LLMOutputError, Usage, validate  # noqa: E402
 from ecosim.infrastructure.spend import BudgetExceeded  # noqa: E402
 from ecosim.policy.llm_policy import SessionConfig, run_session  # noqa: E402
 from ecosim.profile.profile_sampler import sample  # noqa: E402
@@ -131,7 +131,7 @@ def test_full_journey_ends_at_checkout():
     assert rec["steps"][4]["target"]["text"] == "Add to cart" and rec["steps"][4]["purchase_kind"] == "add_to_cart"
     assert [s["purchase_kind"] for s in rec["steps"][2:5]] == ["option", "option", "add_to_cart"]
     # every call was seeded per step from the config seed, at the configured settings
-    assert [c["seed"] for c in llm.calls] == [__import__("ecosim.policy.llm_policy", fromlist=["x"]).stable_hash(7, i)
+    assert [c["seed"] for c in llm.calls] == [__import__("ecosim.policy.llm_policy", fromlist=["x"]).stable_hash(7, i, 1)
                                               for i in range(7)]
     assert all(c["temperature"] == 0.7 and c["max_tokens"] == 700 and c["allocation"] == "test2" for c in llm.calls)
     assert rec["usage"]["calls"] == 7 and rec["usage"]["prompt_tokens"] == 7000
@@ -301,3 +301,53 @@ def test_resume_from_a_replayed_prefix():
     assert rec["steps"][:k] == full["steps"][:k]
     assert [s["action"] for s in rec["steps"]] == [s["action"] for s in full["steps"]]
     assert rec["outcome"]["end"] == "checkout" and rec["usage"]["calls"] == len(full["steps"]) - k
+
+
+def test_a_retried_step_asks_with_a_different_seed():
+    bad = {"state": STATE, "action": {"type": "no_such_action"}}
+    llm = FakeLLM(lambda pg, n: bad if n == 0 else act(type="leave"))
+    run(session(llm))
+    from ecosim.policy.llm_policy import stable_hash
+    assert [c["seed"] for c in llm.calls] == [stable_hash(7, 0, 1), stable_hash(7, 0, 2)]
+    assert llm.calls[0]["seed"] != llm.calls[1]["seed"]
+
+
+def _failing(tokens):
+    def script(pg, n):
+        e = LLMOutputError("garbled")
+        e.usage = Usage(tokens, 0, 9, 0.1, 2)  # the client made two HTTP calls before giving up
+        return e
+    return script
+
+
+def test_the_usage_of_failed_calls_is_kept_and_calls_mean_http_calls():
+    rec = run(session(FakeLLM(_failing(100))))
+    s = rec["steps"][0]
+    assert rec["outcome"]["end"] == "error" and s["action"] is None
+    assert s["usage"] == {"prompt_tokens": 200, "cached_tokens": 0, "completion_tokens": 18}  # 2 session attempts
+    assert s["attempts"] == 4 and rec["usage"]["calls"] == 4
+    assert rec["usage"]["prompt_tokens"] == 200 and rec["usage"]["usd"] > 0
+    assert validate_record(rec) == []
+
+
+def test_a_deadline_error_is_retried_like_an_invalid_output():
+    llm = FakeLLM(lambda pg, n: LLMDeadlineError("slow") if n == 0 else act(type="leave"))
+    rec = run(session(llm))
+    assert rec["outcome"]["end"] == "leave" and rec["steps"][0]["attempts"] == 2
+
+
+def test_model_calls_run_on_the_given_executor():
+    from concurrent.futures import ThreadPoolExecutor
+    names = []
+
+    def script(pg, n):
+        names.append(threading.current_thread().name)
+        return act(type="leave")
+
+    async def go():
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ecosim-llm") as ex:
+            with V.apply(STORE, None, allow_unsafe=True) as srv:
+                async with Browser() as b:
+                    return await run_session(b, FakeLLM(script), PERSONAS[0], cfg(), base_url=srv.url, executor=ex)
+    rec = run(go())
+    assert rec["outcome"]["end"] == "leave" and names and names[0].startswith("ecosim-llm")
