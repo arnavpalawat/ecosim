@@ -4,9 +4,8 @@ One JSON object per shopping session, one session per line (JSONL). These logs a
 simulated shopper saw, thought and did. Readers: the scorer (3.3), baseline reuse (3.2), the checker (3.5), the
 crowd viewer (`ecosim/visualization`, read-only) and later training-data builders (6.x).
 
-**One writer:** `ecosim/simulation/episode_logger.py`. Nothing else writes real session logs. (The viewer's
-`records.SessionRecorder` is for mock data only.) Field names follow the viewer's draft contract (decision 0015)
-where they overlap.
+**One writer:** `ecosim/simulation/episode_logger.py`. Nothing else writes real session logs. The viewer reads
+these records as they are: its mock generator writes through `SessionLog` too (decision 0015, updated).
 
 ## 1. The record (`schema_version: "1.0"`)
 
@@ -113,9 +112,7 @@ section_in_focus(obs) -> str | None
 - `section_in_focus` on real layout observations of the mock store (home at scroll 0 is the hero, **not** the header;
   the product page; after scrolling to reviews), and `null` in static mode.
 - **Concurrency:** 8 processes each append 200 records to one file → 1,600 valid lines, none torn.
-- **Viewer compatibility:** a finished record passes `ecosim.visualization`'s validator once mapped by the small
-  field map in the viewer's handoff doc (`outcome.end` → its `outcome.type`). If the viewer's validator disagrees
-  with this spec, report the difference; don't bend this spec silently.
-- The mock-data generator's records aren't required to match this schema.
+- **Viewer compatibility:** a finished record passes `ecosim.visualization.schema.check_session` unmapped (it is
+  `validate_record`). If the viewer ever needs a field this spec lacks, change this spec; don't add a mapping.
 
 Out of scope for 2.4: running sessions (2.5), scoring (3.3), the baseline cache (3.2).
