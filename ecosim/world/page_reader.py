@@ -27,10 +27,10 @@ Choices where the spec leaves room (all deterministic, all applied identically i
 * Interactive elements: ``a[href]`` link; button, ``input`` button/submit/reset/image; select; textarea and
   text-like inputs textbox; ``number``/``range`` number; checkbox; radio. ``input`` of type hidden/file/color is
   ignored. An interactive element is a leaf: its text is its name and is not prose.
-* Accessible name: aria-label, then labels (``label[for=id]`` plus a wrapping label without ``for``, in document
-  order, nested interactive text excluded), then text content (links and buttons), then ``value`` of an input
-  button (submit/reset default to "Submit"/"Reset"), then title, placeholder, alt (own alt or first visible
-  inner ``img`` alt).
+* Accessible name (visible first): visible text content (an input button's value; submit/reset default to
+  "Submit"/"Reset"), then labels (``label[for=id]`` plus a wrapping label without ``for``, in document order,
+  nested interactive text excluded), and only if both are empty aria-label, alt (own or first visible inner
+  ``img``), title, placeholder.
 * href: resolved against the page URL; same-origin and relative links become path + query; other schemes
   (mailto:, javascript:) and other origins stay as written. The id hashes the path only.
 * Values are whitespace-collapsed. A select without a ``selected`` option shows the first non-disabled option.
@@ -74,6 +74,7 @@ the viewport top, else ``below``.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import math
 import re
 from dataclasses import asdict, dataclass
@@ -195,7 +196,59 @@ _JS = r"""
   const cls = new Map(), rects = new Map(), styles = new Map();
   const style = (n) => { let s = styles.get(n); if (!s) { s = getComputedStyle(n); styles.set(n, s); } return s; };
   const R = (r) => [Math.round(r.left + sx), Math.round(r.top + sy), Math.round(r.width), Math.round(r.height)];
-  const offPage = (r) => (r.left + sx + r.width <= 0) || (r.left + sx >= pageW) || (r.top + sy + r.height <= 0);
+  const pageH = Math.max(document.documentElement.scrollHeight, vh);
+  const parentOf = (el) => el.parentElement;
+
+  // inside (or being) a position:fixed box: bounds are viewport-relative, not page-relative
+  const fixedMemo = new Map();
+  function fixedCtx(el) {
+    if (!el) return false;
+    let f = fixedMemo.get(el);
+    if (f === undefined) { f = style(el).position === 'fixed' || fixedCtx(parentOf(el)); fixedMemo.set(el, f); }
+    return f;
+  }
+  const offPage = (r, fixed) => fixed
+    ? (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw)
+    : ((r.left + sx + r.width <= 0) || (r.left + sx >= pageW) || (r.top + sy + r.height <= 0) || (r.top + sy >= pageH));
+
+  // Region (viewport coords [l,t,r,b], +-Infinity = unclipped axis) that ancestors with overflow hidden|clip leave
+  // visible to an element's box. Scrollable (auto|scroll) ancestors do not clip: a human can scroll them.
+  const clipMemo = new Map(), contentMemo = new Map();
+  const isect = (a, b) => !a ? b : !b ? a : [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+  function ownClip(p) {
+    const t = p.localName;
+    if (t === 'html' || t === 'body') return null;
+    const cs = style(p);
+    if (cs.display.startsWith('inline') && cs.display !== 'inline-block' && cs.display !== 'inline-flex' && cs.display !== 'inline-grid') return null;
+    const cx = cs.overflowX === 'hidden' || cs.overflowX === 'clip', cy = cs.overflowY === 'hidden' || cs.overflowY === 'clip';
+    if (!cx && !cy) return null;
+    const r = p.getBoundingClientRect();
+    const l = r.left + p.clientLeft, tp = r.top + p.clientTop;
+    return [cx ? l : -Infinity, cy ? tp : -Infinity, cx ? l + p.clientWidth : Infinity, cy ? tp + p.clientHeight : Infinity];
+  }
+  function regionFor(n) {   // region applying to n's own box
+    if (clipMemo.has(n)) return clipMemo.get(n);
+    let res = null;
+    const cs = style(n);
+    if (cs.position !== 'fixed') {
+      let p = parentOf(n);
+      if (cs.position === 'absolute') {
+        while (p && style(p).position === 'static' && style(p).transform === 'none' && style(p).filter === 'none') p = parentOf(p);
+      }
+      if (p) res = contentRegion(p);
+    }
+    clipMemo.set(n, res);
+    return res;
+  }
+  function contentRegion(p) {   // region applying to p's children
+    if (contentMemo.has(p)) return contentMemo.get(p);
+    const res = isect(regionFor(p), ownClip(p));
+    contentMemo.set(p, res);
+    return res;
+  }
+  const clippedAway = (reg, r) => !!reg && (Math.min(r.right, reg[2]) - Math.max(r.left, reg[0]) <= 0 || Math.min(r.bottom, reg[3]) - Math.max(r.top, reg[1]) <= 0);
+  const closedDetails = (el) => el.localName === 'details' && !el.open;
+  const hiddenAria = (el) => (el.getAttribute('aria-hidden') || '').trim().toLowerCase() === 'true';
 
   function roleOf(el) {
     const t = el.localName;
@@ -245,8 +298,13 @@ _JS = r"""
   function classify0(el) {
     const cs = style(el);
     if (cs.display === 'none') return 2;
-    if (el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) return 2;
+    if (hiddenAria(el) || el.hasAttribute('inert')) return 2;
     if (parseFloat(cs.opacity) === 0) return 2;
+    const par = parentOf(el);
+    if (par) {   // closed <details> shows only its first <summary>; content-visibility:hidden hides the content
+      if (closedDetails(par) && !(el.localName === 'summary' && el === par.querySelector(':scope > summary'))) return 2;
+      if (style(par).contentVisibility === 'hidden') return 2;
+    }
     const vis = cs.visibility;
     if (cs.display === 'contents') { rects.set(el, null); return (vis === 'hidden' || vis === 'collapse') ? 1 : 0; }
     let r = el.getBoundingClientRect();
@@ -261,24 +319,48 @@ _JS = r"""
     if (clips && r.width <= 1 && r.height <= 1) return 2;
     if (r.width <= 0 || r.height <= 0) return clips ? 2 : 1;
     if (vis === 'hidden' || vis === 'collapse') return 1;
-    if (offPage(r)) return 1;
+    if (offPage(r, fixedCtx(el))) return 1;
+    if (clippedAway(regionFor(el), r)) return 1;
     return 0;
   }
 
-  const textOk = (n) => {
-    const s = n.nodeValue;
-    if (!/\S/.test(s)) return true;
+  // text node (parent p): page rect, or false when it has no rendered box, is off the page or is clipped away
+  const textOk = (n, p) => {
     const rg = document.createRange(); rg.selectNodeContents(n);
     const r = rg.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && !offPage(r) ? R(r) : false;
+    if (!(r.width > 0 && r.height > 0) || offPage(r, fixedCtx(p)) || clippedAway(contentRegion(p), r)) return false;
+    return R(r);
   };
+
+  // Invisible ink: text colour (or -webkit-text-fill-color) with alpha 0, or contrast < 1.1 against its background.
+  // Not applied over background images/gradients or with a text-shadow (we cannot judge those), nor to
+  // background-clip:text gradient text.
+  const inkMemo = new Map();
+  function inkOk(el) {
+    let v = inkMemo.get(el);
+    if (v === undefined) { v = !inkInvisible(el); inkMemo.set(el, v); }
+    return v;
+  }
+  function inkInvisible(el) {
+    const cs = style(el);
+    const clipText = cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text';
+    const c0 = parseColor(cs.color), f = parseColor(cs.webkitTextFillColor || cs.color);
+    if (!clipText && (c0[3] === 0 || f[3] === 0)) return true;
+    if (clipText || cs.textShadow !== 'none') return false;
+    const eb = effBg(el);
+    if (eb.img) return false;
+    const fg = [0, 1, 2].map(k => f[3] * f[k] + (1 - f[3]) * eb.bg[k]);
+    const a = lum(fg), b = lum(eb.bg);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 1.1;
+  }
 
   // visible text of a subtree (raw; Python collapses). skipIA: leave out nested interactive elements.
   function collect(root, skipIA) {
     const parts = []; let alt = '';
     (function rec(el, vis) {
+      if (closedDetails(el) || style(el).contentVisibility === 'hidden') vis = false;
       for (let n = el.firstChild; n; n = n.nextSibling) {
-        if (n.nodeType === 3) { if (vis) parts.push(n.nodeValue); continue; }
+        if (n.nodeType === 3) { if (vis && (!/\S/.test(n.nodeValue) || inkOk(el))) parts.push(n.nodeValue); continue; }
         if (n.nodeType !== 1) continue;
         const t = n.localName;
         if (SKIP.has(t)) continue;
@@ -315,14 +397,24 @@ _JS = r"""
     } catch (e) { return [0, 0, 0, 1]; }
   }
   const lum = (c) => { const f = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]; };
-  function lowContrast(el, cs) {
-    const layers = [];
+  const bgMemo = new Map();
+  function effBg(el) {   // nearest non-transparent background (layers composited over white); img: a background image sits in the way
+    let o = bgMemo.get(el);
+    if (o) return o;
+    const layers = []; let img = false;
     for (let n = el; n; n = n.parentElement) {
-      const b = parseColor(style(n).backgroundColor);
+      const cs = style(n);
+      if (cs.backgroundImage !== 'none') img = true;
+      const b = parseColor(cs.backgroundColor);
       if (b[3] > 0) { layers.push(b); if (b[3] >= 1) break; }
     }
     let bg = [255, 255, 255];
     for (let i = layers.length - 1; i >= 0; i--) { const l = layers[i]; bg = [0, 1, 2].map(k => l[3] * l[k] + (1 - l[3]) * bg[k]); }
+    o = { bg, img }; bgMemo.set(el, o);
+    return o;
+  }
+  function lowContrast(el, cs) {
+    const bg = effBg(el).bg;
     const f0 = parseColor(cs.color);
     const fg = [0, 1, 2].map(k => f0[3] * f0[k] + (1 - f0[3]) * bg[k]);
     const a = lum(fg), b = lum(bg);
@@ -348,12 +440,12 @@ _JS = r"""
     else if (ty === 'image') alt = el.getAttribute('alt') || '';
     let value = null, options = null;
     if (role === 'select') {
-      options = Array.from(el.options).map(o => o.text);
+      options = Array.from(el.options).filter(o => !o.hidden && style(o).display !== 'none').map(o => o.text);
       const so = el.selectedOptions && el.selectedOptions[0];
       value = so ? so.text : (options.length ? options[0] : '');
     } else if (role === 'textbox' || role === 'number') value = el.value || '';
     else if (role === 'checkbox' || role === 'radio') value = el.checked ? 'checked' : '';
-    const disabled = (role !== 'link' && el.hasAttribute('disabled')) || el.getAttribute('aria-disabled') === 'true' ||
+    const disabled = (role !== 'link' && el.hasAttribute('disabled')) || (el.getAttribute('aria-disabled') || '').trim().toLowerCase() === 'true' ||
       (role !== 'link' && !!el.closest('fieldset[disabled]'));
     toks.push(['el', {
       role, id: el.id || '', aria: el.getAttribute('aria-label') || '', text, alt,
@@ -371,7 +463,14 @@ _JS = r"""
     const c = classify(el);
     if (c === 2) return;
     const role = roleOf(el);
-    if (role) { if (c === 0) control(el, role, c); return; }
+    if (role) {
+      if (c === 0) {
+        const r = rects.get(el), t = el.localName;
+        const tiny = (t === 'input' || t === 'select' || t === 'textarea' || t === 'button') && r && (r.width < 4 || r.height < 4);
+        if (!tiny && ((role !== 'link' && role !== 'button') || inkOk(el))) control(el, role, c);
+      }
+      return;
+    }
     const isHead = tag.length === 2 && tag[0] === 'h' && tag[1] >= '1' && tag[1] <= '6';
     if (c === 1 && isHead) return;
     const isCont = CONT.has(tag) && (tag !== 'dialog' || el.hasAttribute('open'));
@@ -385,9 +484,14 @@ _JS = r"""
     }
     if (isCont) { const r = rects.get(el); toks.push(['open', tag, r ? R(r) : null]); depth++; }
     if (isHead) toks.push(['hs', parseInt(tag[1], 10)]);
+    const ownOk = c === 0 && !closedDetails(el) && style(el).contentVisibility !== 'hidden';
     for (let n = el.firstChild; n; n = n.nextSibling) {
       if (n.nodeType === 3) {
-        if (c === 0) { const ok = textOk(n); if (ok) toks.push(['t', n.nodeValue, depth === 0 && ok !== true ? ok : null]); }
+        if (!ownOk) continue;
+        if (!/\S/.test(n.nodeValue)) { toks.push(['t', n.nodeValue, null]); continue; }
+        if (!inkOk(el)) continue;
+        const ok = textOk(n, el);
+        if (ok) toks.push(['t', n.nodeValue, depth === 0 ? ok : null]);
       } else if (n.nodeType === 1) walk(n);
     }
     if (isHead) toks.push(['he']);
@@ -504,16 +608,26 @@ class _StaticTokenizer(HTMLParser):
             if not void:
                 self.stack.append({"tag": tag})
             return
-        if self._is_hidden(tag, a):
+        parent = self.stack[-1] if self.stack else None
+        closed_child = False
+        if parent is not None and parent.get("closed_details"):   # closed <details>: only its first <summary> shows
+            if tag == "summary" and not parent.get("sum_seen"):
+                parent["sum_seen"] = True
+            else:
+                closed_child = True
+        if closed_child or self._is_hidden(tag, a):
             if not void:
                 self.hidden += 1
                 self.stack.append({"tag": tag, "hid": True})
             return
         ent: dict = {"tag": tag}
+        if tag == "details" and "open" not in a:
+            ent["closed_details"] = True
         if self.cap is not None:  # inside a link/button/select/textarea: only feeds its name/options
             if tag == "option" and self.cap["role"] == "select":
                 self._end_option()
                 self.cap["cur"] = []
+                self.cap["flags"].append(("selected" in a, "disabled" in a))
             elif tag == "img" and not self.cap["alt"]:
                 self.cap["alt"] = a.get("alt", "")
             elif tag in _BLOCK:
@@ -540,7 +654,7 @@ class _StaticTokenizer(HTMLParser):
             ent["label"] = True
         role = _static_role(tag, a)
         if role:
-            cap = {"tag": tag, "role": role, "a": a, "buf": [], "alt": "", "options": [], "cur": None}
+            cap = {"tag": tag, "role": role, "a": a, "buf": [], "alt": "", "options": [], "cur": None, "flags": []}
             if void:
                 self._emit_control(cap)
             else:
@@ -566,6 +680,8 @@ class _StaticTokenizer(HTMLParser):
             self._title_buf.append(data)
             return
         if self.hidden > 0:
+            return
+        if self.stack and self.stack[-1].get("closed_details"):
             return
         if self.cap is not None:
             if self.cap["role"] == "select":
@@ -620,7 +736,14 @@ class _StaticTokenizer(HTMLParser):
         value, options = None, None
         if role == "select":
             options = cap["options"]
-            value = options[0] if options else ""
+            flags = cap["flags"]
+            sel = [i for i, f in enumerate(flags) if f[0]]
+            if sel:   # first selected option of a multi-select; the browser keeps the last one of a single select
+                idx = sel[0] if "multiple" in a else sel[-1]
+            else:
+                free = [i for i, f in enumerate(flags) if not f[1]]
+                idx = free[0] if free else 0
+            value = options[idx] if idx < len(options) else ""
         elif role in ("textbox", "number"):
             value = a.get("value", "")
         elif role in ("checkbox", "radio"):
@@ -649,29 +772,8 @@ class _StaticTokenizer(HTMLParser):
         return [{"for": l["for"], "text": "".join(l["buf"])} for l in self.labels]
 
 
-# html.parser gives us option text but not option attributes through the cap dict, so selects are resolved
-# with a second tiny pass: track selected/disabled flags as options are opened.
-class _StaticTokenizerSel(_StaticTokenizer):
-    """Adds `selected`/`disabled` option tracking to pick a select's value."""
-
-    def handle_starttag(self, tag, attrs):
-        super().handle_starttag(tag, attrs)
-        if tag == "option" and self.cap is not None and self.cap["role"] == "select":
-            a = dict(attrs)
-            self.cap.setdefault("flags", []).append(("selected" in a, "disabled" in a))
-
-    def _emit_control(self, cap):
-        super()._emit_control(cap)
-        if cap["role"] == "select":
-            tok = self.toks[-1][1]
-            opts, flags = tok["options"], cap.get("flags", [])
-            sel = [i for i, f in enumerate(flags) if f[0]]
-            if sel:
-                idx = sel[-1]
-            else:
-                free = [i for i, f in enumerate(flags) if not f[1]]
-                idx = free[0] if free else 0
-            tok["value"] = opts[idx] if opts and idx < len(opts) else ""
+# The select-value tracking now lives in _StaticTokenizer; ecosim/profile/opera_adapter.py (5.3) subclasses this name.
+_StaticTokenizerSel = _StaticTokenizer
 
 
 # --------------------------------------------------------------------------- shared assembly
@@ -734,6 +836,8 @@ def _assemble(toks: list, layout: bool) -> list[_Sec]:
         elif k == "b":
             if hcap is None:
                 target().flush()
+            else:
+                hcap["buf"].append(" ")
         elif k == "open":
             if hcap is None:
                 target().flush()
@@ -777,6 +881,7 @@ def _assemble(toks: list, layout: bool) -> list[_Sec]:
             hcap = None
         elif k == "el":
             s = target()
+            (hcap["buf"] if hcap is not None else s.buf).append(" ")   # an inline control splits the prose
             s.elems.append(tok[1])
             if s.loose and layout:
                 s.grow(tok[1].get("rect"))
@@ -802,25 +907,37 @@ def _resolve_href(raw: str, base: str, origin: str) -> str:
     return p.path + ("?" + p.query if p.query else "")
 
 
-def _name(tok: dict, labels: list[dict]) -> str:
-    n = _collapse(tok["aria"])
-    if n:
-        return n
-    texts = []
+def _label_index(labels: list[dict]) -> dict:
+    """label texts (collapsed, non-empty) keyed by their ``for`` id, built once per page."""
+    idx: dict[str, list[tuple[int, str]]] = {}
     for i, lab in enumerate(labels):
-        if (tok["id"] and lab["for"] == tok["id"]) or i == tok["wrap"]:
-            t = _collapse(lab["text"])
-            if t:
-                texts.append(t)
-    if texts:
-        return " ".join(texts)
+        t = _collapse(lab["text"])
+        if t and lab["for"]:
+            idx.setdefault(lab["for"], []).append((i, t))
+    return idx
+
+
+def _name(tok: dict, labels: list[dict], by_for: dict) -> str:
+    """Visible-first accessible name: visible text, then a visible label, and only if both are empty the
+    invisible attributes (aria-label, alt, title, placeholder)."""
     n = _collapse(tok["text"])
     if n:
         return n
     n = _collapse(tok["vbtn"])
     if not n and tok["itype"] in ("submit", "reset"):
         n = tok["itype"].capitalize()
-    return n or _collapse(tok["title"]) or _collapse(tok["placeholder"]) or _collapse(tok["alt"])
+    if n:
+        return n
+    found = list(by_for.get(tok["id"], ())) if tok["id"] else []
+    w = tok["wrap"]
+    if 0 <= w < len(labels) and labels[w]["for"] is None:
+        t = _collapse(labels[w]["text"])
+        if t:
+            found.append((w, t))
+    if found:
+        return " ".join(t for _, t in sorted(found))
+    return (_collapse(tok["aria"]) or _collapse(tok["alt"]) or _collapse(tok["title"])
+            or _collapse(tok["placeholder"]))
 
 
 def _size_class(w: int, h: int, font: float) -> str:
@@ -839,6 +956,7 @@ def _overlaps(top: int, bottom: int, scroll_y: int, height: int) -> bool:
 def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens) -> Observation:
     layout = mode == "layout"
     secs = _assemble(toks, layout)
+    by_for = _label_index(labels)
 
     # ids (shared by both modes)
     seen_sec: dict[tuple, int] = {}
@@ -854,7 +972,7 @@ def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens)
         eids = []
         els = []
         for t in s.elems:
-            name = _name(t, labels)
+            name = _name(t, labels, by_for)
             href = _resolve_href(t["href"], base, origin) if t["href"] is not None else None
             hp = ""
             if href is not None:
@@ -978,59 +1096,87 @@ def _render_capped(title, url_path, sections, infos, viewport, layout, cap_token
     limit = cap_tokens * 4
     if len(full) <= limit:
         return full, False, 0
+    full_len = len(full)
 
-    def final(b: str) -> str:
-        return b + "\n" + f"[truncated: {len(full) - len(b)} chars omitted]"
+    # Running length of body(): every line costs len + 1 ("\n"), minus one for the last. Stages 3 and 5 update it
+    # per cut instead of rebuilding the text.
+    elen: dict[str, int] = {e.id: len(_el_line(e, layout)) for i in infos for e in i["els"]}
+    mark = [len(f"--- {s.heading or '(untitled)'}" + (f" [{s.position.replace('_', ' ')}]" if layout else ""))
+            for s in sections]
 
-    def fits() -> bool:
-        return len(final(body())) <= limit
+    def total() -> int:
+        t = sum(len(h) + 1 for h in head)
+        for k in range(len(sections)):
+            t += mark[k] + 1
+            if prose[k]:
+                t += len(prose[k]) + 1
+            t += sum(elen[e.id] + 1 for e in keep[k])
+        return t - 1
+
+    cur = [total()]
+
+    def final_len() -> int:   # length of body + "\n" + marker line
+        return cur[0] + 1 + len(f"[truncated: {full_len - cur[0]} chars omitted]")
 
     def done():
         b = body()
-        return final(b), True, len(full) - len(b)
+        return b + "\n" + f"[truncated: {len(full) - len(b)} chars omitted]", True, len(full) - len(b)
+
+    def fits() -> bool:
+        return final_len() <= limit
 
     # 1. static: prose beyond the first 300 chars of each section
     if not layout:
         prose = [p[:_PROSE_STATIC_CHARS].rstrip() if len(p) > _PROSE_STATIC_CHARS else p for p in prose]
+        cur[0] = total()
     if fits():
         return done()
     # 2. link elements in header / nav / footer sections
     for k, i in enumerate(infos):
         if i["tag"] in ("header", "nav", "footer"):
             keep[k] = [e for e in keep[k] if e.role != "link"]
+    cur[0] = total()
     if fits():
         return done()
     # 3. remaining prose, from the end of the longest section first
-    while True:
-        over = len(final(body())) - limit
+    heap = [(-len(p), k) for k, p in enumerate(prose) if p]
+    heapq.heapify(heap)
+    while heap:
+        over = final_len() - limit
         if over <= 0:
             return done()
-        cands = [(len(p), -k) for k, p in enumerate(prose) if p]
-        if not cands:
-            break
-        _, nk = max(cands)
-        k = -nk
-        cut = min(len(prose[k]), max(over, 1))
-        prose[k] = prose[k][: len(prose[k]) - cut].rstrip()
+        n, k = heapq.heappop(heap)
+        old = prose[k]
+        cut = min(len(old), max(over, 1))
+        new = old[: len(old) - cut].rstrip()
+        prose[k] = new
+        cur[0] -= len(old) - len(new) + (1 if not new else 0)
+        if new:
+            heapq.heappush(heap, (-len(new), k))
+    if fits():
+        return done()
     # 4. elements beyond the first 15 per section (buttons, selects, inputs before links)
     for k in range(len(keep)):
         if len(keep[k]) > _MAX_PER_SECTION:
             nonlinks = [e for e in keep[k] if e.role != "link"]
-            kept_nl = [e for e in nonlinks if e.id in protected] + [
-                e for e in nonlinks if e.id not in protected][: max(0, _MAX_PER_SECTION - len([e for e in nonlinks if e.id in protected]))]
+            prot = [e for e in nonlinks if e.id in protected]
+            kept_nl = prot + [e for e in nonlinks if e.id not in protected][: max(0, _MAX_PER_SECTION - len(prot))]
             ids = {e.id for e in kept_nl}
             slots = max(0, _MAX_PER_SECTION - len(kept_nl))
             ids.update(e.id for e in [e for e in keep[k] if e.role == "link"][:slots])
             keep[k] = [e for e in keep[k] if e.id in ids]
+    cur[0] = total()
     if fits():
         return done()
     # 5. last resort (not in the spec): drop removable elements from the end of the page backward
     for k in range(len(keep) - 1, -1, -1):
-        while keep[k] and not fits():
-            idx = next((j for j in range(len(keep[k]) - 1, -1, -1) if keep[k][j].id not in protected), None)
-            if idx is None:
-                break
-            del keep[k][idx]
+        j = len(keep[k]) - 1
+        while j >= 0 and not fits():
+            e = keep[k][j]
+            if e.id not in protected:
+                del keep[k][j]
+                cur[0] -= elen[e.id] + 1
+            j -= 1
         if fits():
             break
     return done()
@@ -1041,7 +1187,7 @@ def _render_capped(title, url_path, sections, infos, viewport, layout, cap_token
 
 def read_html(html: str, *, url: str = "", cap_tokens: int = 4000) -> Observation:
     """Static mode: stdlib-only parse of an HTML string. Layout fields are None, there is no viewport."""
-    p = _StaticTokenizerSel()
+    p = _StaticTokenizer()
     p.feed(html)
     labels = p.finish()
     sp = urlsplit(url)

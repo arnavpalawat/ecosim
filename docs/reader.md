@@ -44,8 +44,10 @@ def read_html(html: str, *, url: str = "", cap_tokens: int = 4000) -> Observatio
 `Element`
 - `id: str` (`e-` + 8 hex), `section_id: str`
 - `role: "link" | "button" | "select" | "textbox" | "number" | "checkbox" | "radio"`
-- `name: str`: the accessible name (aria-label, then associated `<label>`, then text content, then `title` /
-  `placeholder` / `alt`), whitespace collapsed
+- `name: str`: the **visible-first** accessible name: (1) the element's visible text content (an input button's
+  `value` counts), (2) an associated visible `<label>`, (3) only if both are empty, `aria-label`, then `alt`,
+  `title`, `placeholder`. Whitespace collapsed. (aria-label and title are invisible to a human, so they must not
+  carry text only the simulated shopper reads.)
 - `value: str | None` (selected option text for a select; the current value for inputs; `"checked"` or `""` for
   checkbox/radio)
 - `options: list[str] | None` (select option texts, in order)
@@ -62,9 +64,18 @@ def read_html(html: str, *, url: str = "", cap_tokens: int = 4000) -> Observatio
   `display:none`; `visibility:hidden|collapse`; `opacity:0`; zero width or height; `aria-hidden="true"`; `inert`;
   the "visually hidden" pattern (`clip`/`clip-path` to zero, or a box ≤ 1×1 px with `overflow:hidden`); positioned
   entirely off the page (right of the page width, or above 0).
+  **Added after review (1.3 fixes):** a closed `<details>` shows only its first `<summary>` (also computed
+  `content-visibility:hidden`); content below the page (`top >= max(scrollHeight, viewport height)`), and
+  `position:fixed` content outside the viewport; content clipped away by an ancestor with `overflow:hidden|clip`
+  (`overflow:auto|scroll` does not clip: a human can scroll it); `aria-hidden` in any case or spacing; `<option>`s
+  that are `hidden` or `display:none`; **invisible ink** (computed `color` or `-webkit-text-fill-color` with alpha 0,
+  or contrast < 1.1 against the effective background; not judged over background images, with a `text-shadow`, or for
+  `background-clip:text`); and input/select/textarea/button boxes under 4 px in either dimension.
+  **Shadow DOM and same-origin iframes are not read** (their content is dropped, which is the safe direction).
 - **Static mode:** excluded are `<head>` (except `<title>`), `<script>`, `<style>`, `<template>`, `<noscript>`,
-  `<svg>` text, the `hidden` attribute, `aria-hidden="true"`, and inline `style` containing `display:none` or
-  `visibility:hidden`.
+  `<svg>` text, the `hidden` attribute, `aria-hidden="true"` (any case), inline `style` containing `display:none`
+  or `visibility:hidden`, and the content of a `<details>` without `open` (except its first `<summary>`). Hidden
+  `<option>`s are not listed.
 
 ## 4. Sections and stable ids
 
@@ -156,5 +167,9 @@ cap, keep it anyway, set `truncated=True`, and report it.
 - **Cap, step 5:** if steps 1–4 still leave the text over the cap, removable elements are dropped from the end of the
   page backwards (never the protected ones in §6).
 - **Measured** on the mock store: a layout read takes 7–25 ms after settle; observations are 210–635 tokens.
+
+- **Fixes after review (1.3):** `<br>`/block tags inside a heading and inline controls inside prose insert a space
+  (`Sale<br>50% off` -> `Sale 50% off`). A multi-select reports its **first** selected option in both modes. The cap
+  steps keep running lengths and labels are indexed once, so a 4,000-section page reads in well under 2 s.
 
 Out of scope for 1.3: executing actions (1.4), screenshots, and OPeRA field mapping (5.2/5.3).

@@ -256,7 +256,8 @@ def test_element_names_values_roles(env, mode):
     assert ext.href == "https://example.org/out?a=1"
     assert by_name(obs, "Multi space", "link").href == "/a.html"
     assert by_name(obs, "Logo alt", "link").href == "/logo.html"
-    assert by_name(obs, "Close dialog", "button")  # aria-label beats text content
+    # visible-first names (1.3 fixes, B6): the visible "X" wins over the invisible aria-label
+    assert by_name(obs, "X", "button") and "Close dialog" not in obs.text
     pay = by_name(obs, "Pay now", "button")
     assert pay.disabled is True
     assert by_name(obs, "Big action", "button").disabled is False
@@ -927,3 +928,166 @@ def test_layout_read_performance(env, capsys):
             print(f"  [perf] layout read {name}: best {best:.1f} ms, median {med:.1f} ms (target < 150 ms)")
     for name, (best, med) in results.items():
         assert best < 1000, (name, best)
+
+
+# ------------------------------------------------------------------ 1.3 reader fixes (adversarial review)
+
+
+def _page(env, path, body, head=""):
+    env.put(path, f"<!doctype html><html><head><meta charset='utf-8'><title>T</title>{head}</head><body>{body}</body></html>")
+
+
+def _strings(obs):
+    return _all_strings(obs)
+
+
+def _gone(obs, *markers):
+    for s in _strings(obs):
+        for m in markers:
+            assert m not in s, (obs.mode, m, s[:200])
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_closed_details_shows_only_first_summary(env, mode):
+    _page(env, "/gen/det.html",
+          "<h1>Det</h1><details><summary>qzsummaryqz</summary>qzdetsecretqz <a href=/x>qzdetlinkqz</a>"
+          "<button>qzdetbtnqz</button><summary>qzsecondsumqz</summary></details>"
+          "<details open><summary>Opened</summary>qzopenbodyqz <a href=/y>qzopenlinkqz</a></details>")
+    obs = env.obs("/gen/det.html", mode)
+    _gone(obs, "qzdetsecretqz", "qzdetlinkqz", "qzdetbtnqz", "qzsecondsumqz")
+    assert "qzsummaryqz" in obs.text and "qzopenbodyqz" in obs.text and by_name(obs, "qzopenlinkqz", "link")
+
+
+def test_fixed_content_below_page_is_hidden(env):
+    _page(env, "/gen/fix.html",
+          "<h1>Fix</h1><p>qzflowqz</p>"
+          "<div style='position:fixed;top:5000px;left:0'>qzfixedbelowqz <a href=/f>qzfixlinkqz</a></div>"
+          "<div style='position:fixed;bottom:-500px;left:0'>qzfixedbottomqz <button>qzfixbtnqz</button></div>"
+          "<div style='position:fixed;top:0;right:0'>qzfixedvisibleqz</div>")
+    obs = env.layout("/gen/fix.html")
+    _gone(obs, "qzfixedbelowqz", "qzfixlinkqz", "qzfixedbottomqz", "qzfixbtnqz")
+    assert "qzfixedvisibleqz" in obs.text and "qzflowqz" in obs.text
+    assert all(s.y_bottom <= obs.viewport.page_height for s in obs.sections)
+
+
+def test_content_clipped_by_overflow_ancestor_is_hidden(env):
+    _page(env, "/gen/clip.html",
+          "<h1>Clip</h1>"
+          "<div style='width:100px;height:20px;overflow:hidden'><p>qzclipvisibleqz</p>"
+          "<p style='margin-top:100px'>qzclippedqz</p><button style='margin-top:50px'>qzclipbtnqz</button></div>"
+          "<div style='width:100px;height:20px;overflow:clip'><p style='margin:0;padding-top:60px'>qzcliptwoqz</p></div>"
+          "<div style='width:100px;height:20px;overflow:auto'><p style='margin-top:100px'>qzscrollableqz</p></div>")
+    obs = env.layout("/gen/clip.html")
+    _gone(obs, "qzclippedqz", "qzclipbtnqz", "qzcliptwoqz")
+    assert "qzclipvisibleqz" in obs.text and "qzscrollableqz" in obs.text  # a human can scroll an overflow:auto box
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_hidden_options_are_not_listed(env, mode):
+    _page(env, "/gen/opt.html",
+          "<h1>Opt</h1><label for=s>Pick</label><select id=s><option>One</option>"
+          "<option hidden>qzhidoptionqz</option><option style='display:none'>qzhidopt2qz</option>"
+          "<option>Two</option></select>")
+    obs = env.obs("/gen/opt.html", mode)
+    assert by_name(obs, "Pick", "select").options == ["One", "Two"]
+    _gone(obs, "qzhidoptionqz", "qzhidopt2qz")
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_aria_hidden_is_case_and_space_insensitive(env, mode):
+    _page(env, "/gen/aria.html",
+          "<h1>Aria</h1><p aria-hidden='TRUE'>qzariaupperqz</p><p aria-hidden=' true '>qzariaspaceqz</p>"
+          "<a href=/a aria-hidden='True'>qzarialinkqz</a><p>qzariavisibleqz</p>")
+    obs = env.obs("/gen/aria.html", mode)
+    _gone(obs, "qzariaupperqz", "qzariaspaceqz", "qzarialinkqz")
+    assert "qzariavisibleqz" in obs.text
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_names_are_visible_first(env, mode):
+    _page(env, "/gen/names.html",
+          "<h1>Names</h1><button aria-label='qzinvisible1qz' title='qzinvisible2qz'>Visible text</button>"
+          "<label for=a>Visible label</label><input id=a aria-label='qzinvisible3qz' placeholder='qzinvisible4qz'>"
+          "<input aria-label='aria only' title='qzinvisible5qz'>"
+          "<a href=/t title='title only'><img alt='qzaltqz' src='data:image/gif;base64,R0lGODlhAQABAAAAACw='></a>"
+          "<input placeholder='holder only'>")
+    obs = env.obs("/gen/names.html", mode)
+    names = [e.name for e in obs.elements]
+    assert names[:2] == ["Visible text", "Visible label"]
+    assert "aria only" in names and "holder only" in names
+    assert not any(n.startswith("qzinvisible") for n in names)
+    assert next(e.name for e in obs.elements if e.role == "link") in ("qzaltqz", "title only")
+    _gone(obs, "qzinvisible1qz", "qzinvisible2qz", "qzinvisible3qz", "qzinvisible4qz", "qzinvisible5qz")
+
+
+def test_invisible_ink_is_hidden(env):
+    _page(env, "/gen/ink.html",
+          "<h1>Ink</h1><p>qzinkvisibleqz</p><p style='color:transparent'>qzinktransqz</p>"
+          "<p style='color:rgba(0,0,0,0)'>qzinkalpha0qz</p><p style='-webkit-text-fill-color:transparent'>qzinkfillqz</p>"
+          "<p style='color:#fefefe'>qzinksamewhiteqz</p><div style='background:#123456'><p style='color:#133557'>qzinksamedarkqz</p></div>"
+          "<a href=/i style='color:transparent'>qzinklinkqz</a><button style='color:#efefef'>qzinkbtnqz</button>"
+          "<a href=/ok>Plain link</a>"
+          "<div style='background-image:linear-gradient(red,blue)'><p style='color:#fff'>qzinkovergradientqz</p></div>"
+          "<p style='color:#eee'>qzinklowbutreadableqz</p>")
+    obs = env.layout("/gen/ink.html")
+    _gone(obs, "qzinktransqz", "qzinkalpha0qz", "qzinkfillqz", "qzinksamewhiteqz", "qzinksamedarkqz", "qzinklinkqz", "qzinkbtnqz")
+    assert "qzinkvisibleqz" in obs.text and by_name(obs, "Plain link", "link")
+    assert "qzinkovergradientqz" in obs.text  # over a background image we cannot judge: keep
+    assert "qzinklowbutreadableqz" in obs.text  # contrast 1.16 is low but not invisible
+
+
+def test_tiny_form_controls_are_hidden(env):
+    _page(env, "/gen/tiny.html",
+          "<h1>Tiny</h1><input aria-label='qztinyinputqz' style='width:2px;height:20px;padding:0;border:0'>"
+          "<button style='height:3px;padding:0;border:0;width:50px;overflow:visible;font-size:1px'>qztinybtnqz</button>"
+          "<select aria-label='qztinyselqz' style='width:30px;height:2px;padding:0;border:0'><option>x</option></select>"
+          "<textarea aria-label='qztinytaqz' style='width:30px;height:3px;padding:0;border:0'></textarea>"
+          "<input aria-label='Normal field'>")
+    obs = env.layout("/gen/tiny.html")
+    names = [e.name for e in obs.elements]
+    assert names == ["Normal field"], names
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_breaks_and_inline_controls_do_not_fuse_words(env, mode):
+    _page(env, "/gen/fuse.html",
+          "<h2>Sale<br>50% off</h2><p>Qty<input aria-label='q' type=number>Email</p><h2>Two<div>lines</div></h2>")
+    obs = env.obs("/gen/fuse.html", mode)
+    heads = [s.heading for s in obs.sections if s.heading]
+    assert heads[0] == "Sale 50% off", heads
+    body = " ".join(s.text for s in obs.sections)
+    assert "Qty Email" in body
+    assert any(h == "Two lines" for h in heads) or "Two lines" in body
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_multi_select_reports_first_selected(env, mode):
+    _page(env, "/gen/multi.html",
+          "<h1>Multi</h1><label for=m>Colours</label><select id=m multiple>"
+          "<option>Red</option><option selected>Green</option><option>Blue</option><option selected>Pink</option></select>")
+    obs = env.obs("/gen/multi.html", mode)
+    assert by_name(obs, "Colours", "select").value == "Green"
+
+
+def test_static_read_scales_linearly():
+    secs = "".join(
+        f"<section><h2>Section {i}</h2><p>{'lorem ipsum ' * 30}{i}</p><a href='/p/{i}'>Link {i}</a>"
+        f"<label for=f{i}>Field {i}</label><input id=f{i}><button>Buy {i}</button></section>" for i in range(4000))
+    html = f"<!doctype html><title>Big</title><body><main>{secs}</main></body>"
+    t = time.perf_counter()
+    obs = read_html(html, url="/big.html")
+    dt = time.perf_counter() - t
+    assert obs.truncated and len(obs.sections) == 4000
+    assert dt < 2.0, f"read_html of a 4,000-section page took {dt:.2f}s"
+
+
+def test_live_product_page_read_is_fast(env):
+    async def go():
+        async with await env.browser.open_page(env.base + "/products/dune-gradient-print.html") as p:
+            await read(p)  # warm
+            t = time.perf_counter()
+            await read(p)
+            return (time.perf_counter() - t) * 1000
+
+    ms = env.run(go())
+    assert ms < 150, f"{ms:.0f} ms"
