@@ -350,6 +350,12 @@ test-user predictions).
   "always scroll" reaches 82% plain accuracy. This is why macro recall, not accuracy, is the primary metric.
 - **Projected cost:** about $4.1–4.4 for the three runs at an 8,000-token page cap, with nothing cached, inside the $5
   allocation.
+- **The sample as built (recorded before any model run):** for the 44 test users, 845 uniform steps (some users have
+  fewer than 20) and 692 rare steps (249 `leave`, 312 `click_purchase`, 131 `back`), 1,497 steps in total after
+  removing overlaps. For the 10 tuning users, 339 steps. Sample hash: `ad5521987c80…` (the full value is in the
+  local sample file, which the replay checks on every run and resume).
+- **`back` is offered** to the model from a session's second recorded step on (`can_go_back`), since OPeRA doesn't
+  record browser history.
 
 
 Before running:
