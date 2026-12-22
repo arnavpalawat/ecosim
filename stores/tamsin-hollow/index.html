@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tamsin Hollow | Home decor</title>
+<meta name="description" content="Fictional demo home decor store.">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
+<script src="/assets/store.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header" id="site-header">
+<div class="container header-inner">
+<a class="logo" href="/index.html">Tamsin Hollow</a>
+<nav class="main-nav" aria-label="Main"><ul><li><a href="/collections/wall-art.html">Wall Art</a></li><li><a href="/collections/home-goods.html">Textiles &amp; Tabletop</a></li><li><a href="/about.html">About</a></li></ul></nav>
+<a class="cart-link" id="cart-link" href="/cart.html">Cart (<span id="cart-count">0</span>)</a>
+</div>
+</header>
+<main id="main">
+<section class="hero">
+<div class="container hero-inner">
+<div class="hero-copy">
+<h1>Quiet colour for the rooms you live in</h1>
+<p>Prints, pillows, throws and rugs in soft, grown-up shades. Free shipping on orders over $75.00.</p>
+<a class="button" id="hero-cta" href="/collections/wall-art.html">Shop wall art</a>
+</div>
+<img class="hero-img" src="/assets/img/hero.svg" alt="Illustration of a sunlit room corner" width="600" height="600">
+</div>
+</section>
+<section class="container section">
+<h2>Featured</h2>
+<ul class="grid" id="featured"><li class="card"><a href="/products/harbor-lines-print.html"><img src="/assets/img/harbor-lines-print.svg" alt="Harbor Lines Art Print" width="300" height="300"><span class="card-title">Harbor Lines Art Print</span></a><span class="card-price">From $24.00</span></li><li class="card"><a href="/products/oatfield-linen-pillow.html"><img src="/assets/img/oatfield-linen-pillow.svg" alt="Oatfield Linen Pillow" width="300" height="300"><span class="card-title">Oatfield Linen Pillow</span></a><span class="card-price">From $42.00</span></li><li class="card"><a href="/products/marlow-wool-throw.html"><img src="/assets/img/marlow-wool-throw.svg" alt="Marlow Throw Blanket" width="300" height="300"><span class="card-title">Marlow Throw Blanket</span></a><span class="card-price">From $69.00</span></li><li class="card"><a href="/products/hearth-stoneware-mug.html"><img src="/assets/img/hearth-stoneware-mug.svg" alt="Hearth Stoneware Mug" width="300" height="300"><span class="card-title">Hearth Stoneware Mug</span></a><span class="card-price">From $18.00</span></li></ul>
+</section>
+<section class="container section">
+<h2>Shop by category</h2>
+<ul class="categories"><li class="category"><a href="/collections/wall-art.html"><h3>Wall Art</h3><p>Prints and canvases in calm, collectable colour.</p><span>Shop wall art</span></a></li><li class="category"><a href="/collections/home-goods.html"><h3>Textiles &amp; Tabletop</h3><p>Pillows, throws, rugs and a mug for every room.</p><span>Shop textiles &amp; tabletop</span></a></li></ul>
+</section>
+</main>
+<footer class="site-footer" id="site-footer">
+<div class="container footer-inner">
+<div><p class="logo small">Tamsin Hollow</p><p>Calm colour for every room.</p></div>
+<ul class="footer-links"><li><a href="/about.html">About</a></li><li><a href="/shipping.html">Shipping</a></li><li><a href="/returns.html">Returns</a></li><li><a href="/contact.html">Contact</a></li></ul>
+</div>
+<p class="container fine-print">Tamsin Hollow is a fictional demo store. No orders are taken and no payment is processed.</p>
+</footer>
+<div class="drawer-overlay" id="drawer-overlay" hidden></div>
+<aside class="drawer" id="cart-drawer" aria-label="Cart" hidden>
+<div class="drawer-head"><h2>Your cart</h2><button type="button" id="drawer-close" class="icon-button" aria-label="Close cart">Close</button></div>
+<ul class="drawer-items" id="drawer-items"></ul>
+<p class="drawer-empty" id="drawer-empty">Your cart is empty.</p>
+<div class="drawer-foot">
+<p class="subtotal-row"><span>Subtotal</span> <strong id="drawer-subtotal">$0.00</strong></p>
+<a class="button secondary" id="drawer-view-cart" href="/cart.html">View cart</a>
+<a class="button" id="drawer-checkout" href="/checkout.html">Checkout</a>
+</div>
+</aside>
+</body>
+</html>
