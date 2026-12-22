@@ -976,3 +976,36 @@ def test_session_using_reader_ids_validates_against_the_adapted_page():
     rec.step(section="s-00000003", state=state, action={"type": "click", "id": "e-00000004"})
     errors, warnings = schema.check_bundle([rec.finish("add_to_cart")], pages)
     assert errors == [] and warnings == []
+
+
+def test_one_pixel_of_rounding_is_tolerated_but_two_is_not():
+    # Real 1.3 reads (tamsin-hollow home page): "Featured" 648-1094, "Shop by category" 1093-1411, and the footer
+    # ending 1 px past page_height.
+    ok = make_pages(sections=[_sec("s-a", 648, 446), _sec("s-b", 1093, 318), _sec("s-f", 1411, 216)], height=1626)
+    assert schema.check_pages(ok) == []
+    bad = make_pages(sections=[_sec("s-a", 648, 446), _sec("s-b", 1092, 318)], height=1626)
+    assert any("partially overlaps" in p for p in schema.check_pages(bad))
+    too_tall = make_pages(sections=[_sec("s-a", 0, 1628)], height=1626)
+    assert schema.check_pages(too_tall) != []
+
+
+def test_capture_reads_a_real_store_page_into_a_valid_data_folder(tmp_path):
+    # Runs the 1.2 browser and the 1.3 reader on the local mock store (no network beyond 127.0.0.1).
+    import struct
+    from ecosim.visualization import __main__ as cli
+    rc = cli.main(["capture", "--store", "tamsin-hollow", "--out", str(tmp_path), "--hash", "A=sha256:cart",
+                   "A=/cart.html"])
+    assert rc == 0
+    doc = json.loads((tmp_path / "pages.json").read_text())
+    pg = doc["pages"]["A"]
+    assert pg["page_hash"] == "sha256:cart" and schema.check_pages(doc) == []
+    assert all(s["name"].startswith("s-") for s in pg["sections"])
+    assert any(e["id"].startswith("e-") and "box" in e for s in pg["sections"] for e in s["elements"])
+    w, h = struct.unpack(">II", (tmp_path / pg["screenshot"]).read_bytes()[16:24])
+    assert (w, h) == (pg.get("width", 1280), pg["height"])   # the replay lays dots over this image
+
+
+def test_capture_refuses_urls_instead_of_site_paths(tmp_path, capsys):
+    from ecosim.visualization import __main__ as cli
+    assert cli.main(["capture", "--store", "tamsin-hollow", "--out", str(tmp_path), "A=https://example.com/"]) == 1
+    assert "site paths" in capsys.readouterr().out and not (tmp_path / "pages.json").exists()

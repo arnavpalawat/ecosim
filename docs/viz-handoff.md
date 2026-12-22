@@ -27,6 +27,7 @@ Fork rule (3.2): on an edited page, `steps[:first_exposure_step]` must equal the
 ```
 cd docs/visualizer-mockup && python3 gen_mock_sessions.py   # generate mock data
 python3 -m ecosim.visualization validate DIR                          # exit 1 on any error
+python3 -m ecosim.visualization capture --store tamsin-hollow --out DIR A=/cart.html   # real pages: 1.3 reader + screenshot
 python3 -m ecosim.visualization serve --data DIR --port 8001          # validates first, still serves
 ```
 
@@ -40,6 +41,7 @@ once 2.4's episode logger exists.
 
 - Multi-page sessions: `url` per step is reserved. The viewer is single-page and ignores it.
 - Element id stability depends on 1.3's frozen format. Ids must match across page versions for unchanged elements.
-- The adapter is tested on Observation shapes from `docs/reader.md`; it runs on real pages once `ecosim/world/page_reader.py` is merged. Without a screenshot, the replay draws a wireframe of the real layout at its true positions.
+- `capture` reads real local store pages with the 1.3 reader and screenshots them; sessions on those pages wait for 2.4/2.5. Without a screenshot, the replay draws a wireframe of the real layout at its true positions.
+- Measured layouts round edges: adjacent sections may share 1 px, and the last section may end 1 px past the page height. The validator allows 1 px.
 - Sections without a heading show their `s-` id: 1.3 gives no other name for them.
 - `screenshot` must be a plain relative path to an image file (png, jpg, jpeg, webp, gif, avif): no scheme, drive letter, backslash or `..`. Numbers must be finite; `append_jsonl` refuses NaN and Infinity.
