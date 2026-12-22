@@ -30,6 +30,11 @@ Design rules (the tests pin them down):
   goals file hashes differently.
 * **Provenance.** ``run_log.jsonl`` (append-only) records every invocation; each ``.done.json`` records the commit;
   the runner refuses to start if a served page's ``page_hash`` differs from the edit manifest's.
+* **Prompt freeze.** Before any model stage the real backend runs ``tools/freeze_prompt.py``'s verification
+  (``check_prompt_freeze``). ``docs/frozen_prompt.json`` present and drifted: refused, naming what drifted. Absent:
+  refused unless ``Test2Config.dev`` (``--dev``). A dev invocation is labelled in ``run_log.jsonl``; every stage any
+  part of which ran in one carries ``"dev": true`` in its marker for good, and a report with such a stage never
+  says the go criteria pass.
 * **Budget.** Before each stage the CUMULATIVE worst case (this stage and every unfinished stage after it: pairs at the
   cap, measured GPU dollars per session once the baseline exists, reuse factor 0.5 for edit stages) is compared with
   what is left in the ``test2`` allocation (which already has the spend subtracted). If it does not fit the run stops with ``needs_amendment`` and the pre-registered section 0 fallback is only *suggested*: scope is
@@ -43,7 +48,11 @@ Design rules (the tests pin them down):
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import hashlib
+import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -80,6 +89,7 @@ REUSE_CASES = ((0.5, "measured on a test edit (3.2)"),
                (1.0, "an early-exposure defect re-runs almost the whole session"))
 DEFAULT_STEPS = 15
 RUN_LOG = "run_log.jsonl"
+DEV_LABEL = "DEV RUN: NOT A PRE-REGISTERED RESULT"
 REPO = Path(__file__).resolve().parents[2]
 METER_STEP = {"prompt_tokens": 4000, "cached_tokens": 2400, "completion_tokens": 300}   # spend.py's typical step
 
@@ -125,6 +135,7 @@ class Test2Config:
     allocation: str = ALLOCATION
     n_boot: int = 10000             # paired-bootstrap resamples (tests lower it)
     edits: Optional[tuple] = None   # run only these edits (tiny test configurations); None = all seven
+    dev: bool = False               # --dev: allow a run with no docs/frozen_prompt.json (labelled; never a GO)
 
     @property
     def defect_cap(self) -> int:
@@ -331,6 +342,10 @@ class LiveBackend:
                                        "page_hashes": {p: variants.page_hash(self.store, ed, p) for p in e["pages"]}}
         return out
 
+    def prompt_freeze(self, dev: bool = False) -> dict:
+        """The runner's start-up check that the prompt is the frozen one (see ``check_prompt_freeze``)."""
+        return check_prompt_freeze(dev)
+
     async def record_baseline(self, personas, out_path, crowd_id: str, stamp: Optional[dict] = None) -> dict:
         """``stamp`` (goals hash, persona seed) goes into the baseline's identity file before the first session runs,
         and a resume under a different stamp is refused (``baseline.record_baseline(extra_meta=...)``)."""
@@ -421,6 +436,43 @@ def _balance(meter, allocation: str) -> Optional[dict]:
         return None
 
 
+def _freeze_tool():
+    """``tools/freeze_prompt.py`` as a module (``tools/`` is not a package; the tool is standard library only)."""
+    spec = importlib.util.spec_from_file_location("ecosim_tools_freeze_prompt", REPO / "tools" / "freeze_prompt.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_prompt_freeze(dev: bool = False, root: Optional[Path] = None) -> dict:
+    """Is what the model sees still what was frozen? Returns ``{"state": "frozen", "commit", "content_hash"}``, or
+    ``{"state": "dev"}`` when there is no freeze record and ``dev`` allows running anyway. Raises ``Test2Error`` when
+    the record exists and anything drifted (the message names each drifted file, symbol or setting; ``dev`` does not
+    excuse drift), or when there is no record and ``dev`` is false."""
+    fp = _freeze_tool()
+    root = Path(root) if root is not None else REPO
+    path = root / fp.FROZEN_PATH
+    if not path.is_file():
+        if not dev:
+            raise Test2Error(f"{fp.FROZEN_PATH} not found: the prompt is not frozen. Freeze it first "
+                             "(python3 tools/freeze_prompt.py freeze), or pass --dev for a development run "
+                             "(labelled in the run log and the report; its report can never say the go criteria pass)")
+        return {"state": "dev", "why": f"no {fp.FROZEN_PATH}"}
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = fp.cmd_verify(root)
+        rec = json.loads(path.read_text())
+        frozen = {"state": "frozen", "commit": rec["commit"], "content_hash": rec["content_hash"]}
+    except (fp.FreezeError, ValueError, KeyError, TypeError, OSError) as e:
+        raise Test2Error(f"cannot verify the prompt freeze ({fp.FROZEN_PATH}): {type(e).__name__}: {e}; "
+                         "refusing to run") from None
+    if rc != 0:
+        raise Test2Error("the prompt or its settings differ from the freeze; refusing to run. "
+                         + " ".join(err.getvalue().split()))
+    return frozen
+
+
 def goals_sha256() -> str:
     return "sha256:" + hashlib.sha256((REPO / "stores" / STORE_SLUG / "goals.json").read_bytes()).hexdigest()
 
@@ -462,6 +514,7 @@ class _Run:
         self.personas = sample(cfg.n_baseline, PERSONA_SEED, load_goals())
         self.baseline_path = self.dir / "baseline.jsonl"
         self.commit = _git("rev-parse", "HEAD")
+        self.dev = False                # set by run_test2: this invocation runs without a frozen prompt
         from ecosim.simulation import episode_logger
         self._read = episode_logger.read_jsonl
 
@@ -493,6 +546,11 @@ class _Run:
     def mark_incomplete(self, stage: str, why: str, summary: dict) -> None:
         _atomic(self.incomplete_marker(stage), {"stage": stage, "incomplete": True, "why": why, "time": _now(),
                                                 "commit": self.commit, **summary})
+
+    def dev_stages(self) -> list[str]:
+        """Stages any part of which ran in a dev invocation (their done or incomplete marker says so)."""
+        return [s for s, *_ in _stage_list(self.cfg)
+                if (self.done(s) or {}).get("dev") or (self.incomplete(s) or {}).get("dev")]
 
     def records(self, stage: str) -> list[dict]:
         p = self.jsonl(stage)
@@ -833,6 +891,10 @@ class _Run:
 
 def _status_block(run: _Run, results: list[StageResult], status: str, message: str, done: dict, prov: dict) -> str:
     L = ["## Run status", "", f"**{status}**: {message}", ""]
+    if prov.get("dev_stages"):
+        L += [f"**{DEV_LABEL}** Stages run (in whole or in part) without a frozen prompt: "
+              + ", ".join(f"`{s}`" for s in prov["dev_stages"]) + ". Nothing on this page is a pre-registered result "
+              "and no go call can be made from it.", ""]
     L += ["| Stage | State | Pairs / sessions | Dollars (logged, token-priced) | GPU dollars (ledger) | Note |",
           "|---|---|---|---|---|---|"]
     by = {r.stage: r for r in results}
@@ -873,8 +935,10 @@ def _status_block(run: _Run, results: list[StageResult], status: str, message: s
     if not starts:
         L += ["No invocation was logged.", ""]
     else:
-        L += ["| # | Time (UTC) | Arguments | Commit | Code dirty | Ledger before | Ledger after | Result |",
-              "|---|---|---|---|---|---|---|---|"]
+        L += ["| # | Time (UTC) | Arguments | Commit | Code dirty | Prompt | Ledger before | Ledger after | Result |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        frz = lambda f: "not checked" if not f else "DEV (not frozen)" if f.get("state") == "dev" else (
+            f"frozen `{str(f.get('content_hash'))[:16]}`")
         bal = lambda b: "n/a" if not b or b.get("spent") is None else (
             f"spent ${b['spent']:.4f}, left ${b['remaining']:.4f}")
         for st in starts:
@@ -882,6 +946,7 @@ def _status_block(run: _Run, results: list[StageResult], status: str, message: s
             args = st.get("args") or {}
             L.append(f"| {st['invocation']} | {st['time']} | {', '.join(f'{k}={v}' for k, v in args.items())} | "
                      f"`{str(st.get('commit'))[:10]}` | {'yes' if st.get('dirty_code') else 'no'} | "
+                     f"{frz(st.get('prompt_freeze'))} | "
                      f"{bal(st.get('balance_before'))} | {bal(en.get('balance_after'))} | "
                      f"{en.get('status', 'no end logged (killed or crashed)')} |")
         L.append("")
@@ -905,6 +970,13 @@ def write_report(run: _Run, results: list[StageResult], status: str, message: st
     cfg_model, cfg_pc = run.cfg.model, run.cfg.prompt_commit
     rep = run.scoring_report(complete_edits, done) if "baseline" in done else None
     prov = run.provenance(stages_seen)
+    prov["dev_stages"] = run.dev_stages()
+    if rep is not None and prov["dev_stages"] and "go" in rep.results:
+        rep.results["go"] = dataclasses.replace(
+            rep.results["go"], all_pass=False,
+            overall="not met: " + DEV_LABEL + " (" + ", ".join(prov["dev_stages"]) + " ran without a frozen prompt), "
+                    "so the criteria above are not a pre-registered result",
+            note="No go call can be made from a dev run.")
     if rep is not None:
         prov["records_models"], prov["records_prompt_commits"] = rep.models, rep.prompt_commits
         prov["records_match_config"] = (rep.models in ([], [cfg_model]) and rep.prompt_commits in ([], [cfg_pc]))
@@ -918,6 +990,7 @@ def write_report(run: _Run, results: list[StageResult], status: str, message: st
         head, sep, tail = md.partition("\n## ")
         md = head + "\n" + status_md + (sep + tail if sep else "")
     payload = {"status": status, "message": message, "label": scorer.MOCK_LABEL, "provenance": prov,
+               "dev": bool(prov["dev_stages"]), "dev_stages": prov["dev_stages"],
                "stages": {s: done.get(s) for s, *_ in _stage_list(run.cfg)},
                "stage_states": {r.stage: {"status": r.status, "message": r.message} for r in results},
                "incomplete_stages": {s: run.incomplete(s) for s, *_ in _stage_list(run.cfg) if run.incomplete(s)},
@@ -944,13 +1017,22 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
         raise Test2Error(f"unknown stage group(s) {sorted(bad)}; known: {list(GROUPS)}")
     run = _Run(cfg, backend, remaining_fn=_remaining(meter, cfg.allocation), log=log, meter=meter)
     run.check_baseline_identity()
+    freeze = None
     if set(groups) - {"report"}:
         run.check_served_hashes()
+        fn = getattr(backend, "prompt_freeze", None)     # the real backend only; a test fake has no prompt to drift
+        if fn is not None:
+            freeze = fn(cfg.dev)                         # Test2Error: drifted, or not frozen and not --dev
+    run.dev = bool(freeze) and freeze.get("state") == "dev"
+    if run.dev:
+        log(f"[test2] {DEV_LABEL}. No frozen prompt ({freeze.get('why')}); every stage this invocation touches is "
+            "marked dev and the report cannot say the go criteria pass.")
     prior = read_run_log(run.dir)
     inv = 1 + max([e.get("invocation", 0) for e in prior], default=0)
     run.log_event("start", invocation=inv, argv=sys.argv, commit=run.commit, dirty_code=_dirty_code(),
                   args={"model": cfg.model, "prompt_commit": cfg.prompt_commit, "only": ",".join(only or []) or "all",
-                        "concurrency": cfg.concurrency, "n_baseline": cfg.n_baseline},
+                        "concurrency": cfg.concurrency, "n_baseline": cfg.n_baseline, "dev": cfg.dev},
+                  prompt_freeze=freeze, dev=run.dev,
                   balance_before=_balance(meter, cfg.allocation), stage_files=run.stage_files())
     results: list[StageResult] = []
     state = {"status": None, "message": ""}
@@ -970,7 +1052,12 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
             results.append(StageResult(stage, "needs_amendment", why))
             state.update(status="needs_amendment", message=why)
             return False
-        log(f"[test2] {stage}: starting")
+        # dev is sticky per stage: set before the first session (so a killed dev stage is still marked), carried by
+        # the incomplete marker into any later resume, and written into the done marker.
+        dev = {"dev": True} if run.dev or (run.incomplete(stage) or {}).get("dev") else {}
+        if run.dev:
+            run.mark_incomplete(stage, "started in a dev run (no frozen prompt) and not finished", dev)
+        log(f"[test2] {stage}: starting" + (" (dev)" if dev else ""))
         t0 = time.monotonic()
         before = run.spent()
         try:
@@ -980,7 +1067,7 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
             run.add_spend(stage, None if before is None or after is None else after - before)
             reason = getattr(e, "why", None) or str(e)
             msg = f"{reason}: stage {stage} is incomplete (its records stay; a re-run resumes and retries it)"
-            run.mark_incomplete(stage, reason, getattr(e, "summary", {}))
+            run.mark_incomplete(stage, reason, {**(getattr(e, "summary", None) or {}), **dev})
             results.append(StageResult(stage, "incomplete", msg, getattr(e, "summary", {})))
             state.update(status="incomplete", message=msg)
             return False
@@ -988,6 +1075,7 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
         gpu = run.add_spend(stage, None if before is None or after is None else after - before)
         summary["wall_seconds_stage"] = round(time.monotonic() - t0, 1)
         summary.update(commit=run.commit, gpu_usd=gpu if run.stage_gpu_usd(stage) is not None else None, finished=_now())
+        summary.update(dev)
         if stage == "baseline":
             summary["usd_per_session"] = (gpu / summary["sessions"]) if gpu and summary.get("sessions") else None
         run.finish(stage, summary)
