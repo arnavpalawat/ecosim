@@ -1,0 +1,163 @@
+"""The session loop (micro-phase 2.5): one simulated shopper shops the store from entry to an ending.
+Contract: docs/session.md section 1.
+
+    stable_hash(*parts) -> int                                  process-independent hash, used for per-step seeds
+    SessionConfig                                               everything one session needs besides browser/LLM/persona
+    await run_session(browser, llm, persona, cfg, *, base_url, meter=None, resume_from=None) -> dict
+
+One step: read the page, build the messages, ask the model (in a worker thread: the client is synchronous), parse,
+execute, log. A session ends when the shopper leaves, reaches the store's checkout page, takes ``max_steps`` actions,
+or the model/executor fails twice in a row on one step (``end="error"``). ``BudgetExceeded`` is never caught.
+
+The checkout page is ``store.facts["pages"]["checkout"]`` (the facts schema marks it explicitly). The check is made
+on the page the shopper is on, before each step and after each action, so a session that starts or is resumed on
+the checkout page ends at once.
+
+``run_session`` never writes files; it returns the finished record (``docs/logs.md``) and always closes the page.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from ecosim.cognition.mental_state import MentalState, StepOutputError
+from ecosim.cognition.prompts import HistoryItem, build_messages, parse_step, step_schema
+from ecosim.config.action_config import IllegalAction, StaleObservation
+from ecosim.infrastructure.llm_client import LLMOutputError, Usage
+from ecosim.infrastructure.spend import Prices
+from ecosim.simulation.episode_logger import SessionLog
+from ecosim.world import variants
+from ecosim.world.page_reader import read
+from ecosim.world.store import Store
+from ecosim.world.transitions import can_go_back, execute
+
+__all__ = ["SessionConfig", "run_session", "stable_hash"]
+
+# Failures of one step that are retried once with a fresh read of the page.
+_RETRYABLE = (StepOutputError, LLMOutputError, IllegalAction, StaleObservation)
+_ATTEMPTS = 2
+
+
+def stable_hash(*parts) -> int:
+    """A hash of ``parts`` that is the same in every process, on every machine and Python version.
+
+    Python's built-in ``hash()`` is randomised per process for ``str`` (PYTHONHASHSEED), so it cannot seed anything
+    that must reproduce. This is SHA-256 of the JSON encoding of ``parts`` (so ``(1, "2")`` and ``("1", 2)`` differ),
+    folded to a non-negative 31-bit integer, which every inference server accepts as a sampling seed.
+    ``parts`` must be JSON-serialisable (ints, strings, floats, bools, None, lists, dicts).
+    """
+    blob = json.dumps(parts, separators=(",", ":"), sort_keys=True, ensure_ascii=True).encode()
+    return int.from_bytes(hashlib.sha256(blob).digest()[:8], "big") % (2 ** 31)
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    store: Store                 # ecosim.world.store.Store
+    crowd_id: str
+    page_version: str            # "A" or "B"
+    edit: "variants.Edit | None"  # ecosim.world.variants edit, None for the baseline
+    changed: "variants.ChangedIds | None"  # from variants.changed_ids(A, B); None on version A
+    seed: int
+    model: str
+    prompt_commit: str
+    entry_path: str = "/index.html"
+    variant: str = "full"        # or "no_persona"
+    max_steps: int = 20
+    max_tokens: int = 700
+    temperature: float = 0.7
+    allocation: str = "test2"    # budget-meter allocation to charge
+
+
+def _key(path_or_url: str) -> str:
+    """A page's identity: its path, with a trailing slash meaning ``index.html``."""
+    p = urlsplit(path_or_url).path or "/"
+    return p + "index.html" if p.endswith("/") else p
+
+
+def _usage_dict(u) -> dict:
+    return {"prompt_tokens": u.prompt_tokens, "cached_tokens": u.cached_tokens,
+            "completion_tokens": u.completion_tokens}
+
+
+def _add_usage(a: dict, u) -> dict:
+    return {k: a[k] + v for k, v in _usage_dict(u).items()}
+
+
+async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: str, meter=None, resume_from=None) -> dict:
+    checkout = _key(cfg.store.facts["pages"]["checkout"])
+    prices = meter.prices if meter is not None else Prices.from_env()
+    spent = Usage()  # this session's own model usage, for the dollar figure
+    persona_dict = persona.to_dict() if persona is not None else None
+
+    if resume_from is None:
+        page = await browser.open_page(base_url.rstrip("/") + "/" + cfg.entry_path.lstrip("/"))
+        forked, copied, history, state = None, None, [], None
+    else:
+        page = resume_from["replay"].page  # ours to close from here on
+        copied = resume_from["steps"]
+        forked = {"session_id": resume_from["session_id"], "step": len(copied)}
+        history, state = list(resume_from["history"]), resume_from["state"]
+
+    try:
+        log = SessionLog.start(
+            crowd_id=cfg.crowd_id, store=cfg.store.slug, page_version=cfg.page_version,
+            edit=cfg.edit.name if cfg.edit is not None else None, entry_path=cfg.entry_path, seed=cfg.seed,
+            model=cfg.model, prompt_commit=cfg.prompt_commit, variant=cfg.variant, persona=persona_dict,
+            forked_from=forked, steps=copied)
+
+        def finish(end: str) -> dict:
+            return log.finish(end, usd=round(prices.cost(spent), 8))
+
+        while True:
+            if _key(page.raw.url) == checkout:
+                return finish("checkout")
+            if len(log) >= cfg.max_steps:
+                return finish("step_cap")
+            step_index = len(log)
+            step_seed = stable_hash(cfg.seed, step_index)
+            usage = {"prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0}
+            latency_ms = 0.0
+            failure = None
+            for attempt in range(1, _ATTEMPTS + 1):
+                obs = await read(page)  # fresh read on every attempt
+                back = await can_go_back(page)
+                messages = build_messages(obs, persona, history, state, variant=cfg.variant)
+                schema = step_schema(obs, can_go_back=back)
+                t0 = time.monotonic()
+                try:
+                    out, u = await asyncio.to_thread(
+                        llm.complete, messages, schema, max_tokens=cfg.max_tokens, temperature=cfg.temperature,
+                        seed=step_seed, meter=meter, allocation=cfg.allocation)
+                    usage = _add_usage(usage, u)
+                    spent = spent + u
+                    new_state, action = parse_step(out)
+                    result = await execute(page, action, obs, store=cfg.store)
+                    failure = None
+                    break
+                except _RETRYABLE as e:
+                    failure = f"{type(e).__name__}: {e}"
+                finally:
+                    latency_ms += (time.monotonic() - t0) * 1000
+            path = urlsplit(obs.url).path
+            page_hash = variants.page_hash(cfg.store, cfg.edit, path)
+            if failure is not None:
+                log.add_failed_step(obs=obs, page_hash=page_hash, error=failure, usage=usage,
+                                    latency_ms=round(latency_ms), attempts=_ATTEMPTS,
+                                    exposed=cfg.changed is not None and variants.exposed(obs, cfg.changed))
+                return finish("error")
+            exposed = cfg.changed is not None and variants.exposed(obs, cfg.changed)
+            info = result.info
+            log.add_step(obs=obs, state=new_state, action=action, info=info, page_hash=page_hash, exposed=exposed,
+                         usage=usage, latency_ms=round(latency_ms), attempts=attempt)
+            history.append(HistoryItem(action, info.target_role, info.target_name, info.navigated,
+                                       result.obs.title if info.navigated else None))
+            state = new_state
+            if result.done:
+                return finish("leave")
+    finally:
+        await page.close()
