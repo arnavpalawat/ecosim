@@ -21,7 +21,13 @@ $/GPU-hour would overcount ~50x or need a guessed divisor. Per-token rates are a
 and let cached prompt tokens cost less. The rates are *calibrated* from $/GPU-hour / measured tokens-per-hour
 (2.5 replaces the planning figure) and the true bill is covered separately: the crowd runner calls
 ``charge_gpu_seconds`` for run wall time (cold starts, idle) against the reserve allocation. Defaults below are
-placeholders sized so the planning figure (~$0.0004 per ~3.5k-token step) holds; replace with measured values.
+calibrated to the 2.1 smoke measurements (results/2.1-smoke.md): the planning figure is ~$0.0003 per step (A2), measured
+$0.00020-0.00027 per step at concurrency 16-48 (but $0.00186 at concurrency 1). Derivation for a typical step of 4,000
+prompt tokens (60% cached = 2,400 cached + 1,600 uncached) and 300 output tokens: the old placeholder rates
+($0.30/$0.03/$1.20 per M) priced it at 1600*0.30 + 2400*0.03 + 300*1.20 = $0.00091, about 3x the measured cost, so
+every rate is divided by 3 ($0.10/$0.01/$0.40 per M): 1600*0.10 + 2400*0.01 + 300*0.40 = $0.000304. Per-token rates
+therefore assume the runner keeps >= 16 calls in flight; cold starts and idle time are charged separately via
+``charge_gpu_seconds``.
 Env overrides: ``ECOSIM_PRICE_PROMPT``, ``ECOSIM_PRICE_CACHED``, ``ECOSIM_PRICE_COMPLETION`` ($ per 1M tokens),
 ``ECOSIM_GPU_USD_PER_HOUR``.
 """
@@ -54,9 +60,9 @@ class BudgetExceeded(Exception):
 
 @dataclass(frozen=True)
 class Prices:
-    prompt_per_m: float = 0.30      # $ per 1M uncached prompt tokens (placeholder, see module doc)
-    cached_per_m: float = 0.03      # $ per 1M cached prompt tokens
-    completion_per_m: float = 1.20  # $ per 1M completion tokens
+    prompt_per_m: float = 0.10      # $ per 1M uncached prompt tokens (calibrated, see module doc)
+    cached_per_m: float = 0.01      # $ per 1M cached prompt tokens
+    completion_per_m: float = 0.40  # $ per 1M completion tokens
     gpu_usd_per_hour: float = 4.29  # H100 SXM5 list price: 0.001192 $/s x 3600
 
     @classmethod

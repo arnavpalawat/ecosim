@@ -81,3 +81,9 @@ def test_ledger_env_and_git_default(tmp_path, monkeypatch):
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             capture_output=True, text=True).stdout.strip()
     assert default_ledger_path() == Path(common).parent / "data" / "spend" / "ledger.jsonl"
+
+
+def test_default_prices_typical_step_matches_a2_planning_figure():
+    # 4,000 prompt tokens (60% cached), 300 output tokens; A2 plans ~$0.0003 per step (results/2.1-smoke.md).
+    usage = Usage(prompt_tokens=4000, completion_tokens=300, cached_tokens=2400, latency_s=1.0)
+    assert Prices().cost(usage) == pytest.approx(0.0003, rel=0.2)
