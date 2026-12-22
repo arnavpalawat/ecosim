@@ -10,7 +10,7 @@ call for it.
 
 Derived from the repo (code, `results/`, `git log`, `ctx brief`). **`docs/PREREGISTRATION.md` is the authority** for
 every number, metric, budget and decision rule; this plan does not repeat its detail, and where the two differ the
-pre-registration wins (it was approved by the human and has amendments A1-A5 in section 9).
+pre-registration wins (it was approved by the human and has amendments A1-A6 in section 9).
 
 | Micro-phases | State |
 |---|---|
