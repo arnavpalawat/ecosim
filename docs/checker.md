@@ -37,6 +37,29 @@ non-empty stratum (so rare endings appear; total can exceed the target by at mos
 proportional by largest remainder, ranked inside a stratum by `sha256(seed|session_id)`. Deterministic and independent
 of file order.
 
+**Relabelled never-exposed copies are left out.** A B record whose steps are all copied from its baseline session
+(`forked_from.step >= len(steps)`; nobody was exposed, no model call of its own) is the A session under another label.
+Sampling it would take a slot at zero information, so `check` removes these before `choose_sample` and the report says
+how many (`excluded_relabelled`). `choose_sample` itself is unchanged and stays deterministic.
+
+**One session's failure does not lose the rest.** A browser or page exception inside a session is collected per session
+(`failed`: session id and error, listed in the report) and the other sessions finish and count. Only `BudgetExceeded`
+stops the run (clean, `stopped="budget"`).
+
+**Command line.** `python -m ecosim.evaluation.checker --checker-model <model> [--dir results/test2]
+[--pool baseline,edits] [--fraction 0.10] [--sample-seed 0] [--mode steps|outcomes|both] [--prompt-commit <hash>]
+[--cold-start-seconds N] [--out <stem>] [--dry-run]`. The pool is a comma list of `baseline`, `determinism`,
+`null-symmetry`, `edits` (every `edit-*.jsonl`), `all`, or `.jsonl` paths; a stage with no `.done.json` is refused
+(an incomplete stage is never sampled). `--dry-run` prints the sample size and the exclusions with no model call.
+The report (`<dir>/checker-<mode>.md` and `.json`) records the sample seed, fraction, mode, pool, population,
+exclusions and per-version counts, so a sample can be reproduced. Model access is from the environment, as for the
+runner (`ECOSIM_LLM_BASE_URL`, `ECOSIM_LLM_MODEL`, `ECOSIM_LLM_API_KEY`); costs go to the `test2` allocation.
+
+**Known gap (TODO, not in this pass).** The crowd's prompt now carries the shopper-memory tracker's text; the step-mode
+replay does not yet feed that tracker into `build_messages`, so the checker is asked a slightly different question than
+the crowd was. It depends on the shopper-memory lane's API. `test_check_session_feeds_the_shopper_memory_tracker` is
+`xfail(strict=True)` so it fails loudly the day it starts passing, and `_check_session` carries a TODO.
+
 Thinking: the checker is run **non-thinking** for a like-for-like comparison (same prompt, same JSON schema, same
 700-token budget). `checker_client_from_env()` sends `chat_template_kwargs.enable_thinking=false`.
 
