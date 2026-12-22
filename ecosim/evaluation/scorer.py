@@ -590,16 +590,19 @@ class SampleSize:
         return asdict(self)
 
 
-def pilot_sample_size(pilot_pairs: list[Pair], kind: str = "defect") -> SampleSize:
-    """Blinded re-estimate. Uses ONLY ``stats.discordance`` (direction-blind), never the sign of the effect."""
+def pilot_sample_size(pilot_pairs: list[Pair], kind: str = "defect",
+                      bounds: Optional[tuple] = None) -> SampleSize:
+    """Blinded re-estimate. Uses ONLY ``stats.discordance`` (direction-blind), never the sign of the effect.
+    ``bounds``: ``(minimum, cap)`` in place of the pre-registered ones. Only a development run with reduced sizes
+    passes it (the Test 2 runner refuses reduced sizes otherwise); the result records the bounds used."""
     if kind not in ("defect", "invariance"):
         raise ValueError("kind must be 'defect' or 'invariance'")
     d = stats.discordance(pilot_pairs) if len(pilot_pairs) else 0.0
     if kind == "defect":
-        lo, hi = DEFECT_BOUNDS
+        lo, hi = bounds or DEFECT_BOUNDS
         raw = stats.n_for_mcnemar_power(d, MDE, alpha=0.05 / 3, power=0.80, one_sided=True)
     else:
-        lo, hi = INVARIANCE_BOUNDS
+        lo, hi = bounds or INVARIANCE_BOUNDS
         raw = stats.n_for_tost_power(d, MARGIN, 0.05, 0.80)
     inflated = math.ceil(raw * SAMPLE_INFLATION - 1e-9)
     n = min(max(inflated, lo), hi)
@@ -672,9 +675,10 @@ MECHANICAL_WHY = ("A6: scored on the add-to-cart rate because `remove-add-to-car
 
 
 def _defect(ps: PairSet, edit: Optional[str], threshold: Optional[float], passed: bool, e: Effect, p: float,
-            ss: Optional["SampleSize"] = None, outcome: str = "first_step", outcome_why: str = "") -> DefectResult:
+            ss: Optional["SampleSize"] = None, outcome: str = "first_step", outcome_why: str = "",
+            required: Optional[int] = None) -> DefectResult:
     word = OUTCOME_WORDS[outcome]
-    req, under = _required(ss), bool(ss and ss.underpowered)
+    req, under = (_required(ss) if required is None else required), bool(ss and ss.underpowered)
     incomplete = ps.n_matched < req           # pairs RUN (errored ones included), not pairs scored
     direction = e.diff is not None and e.diff < 0
     if ps.unusable:
@@ -713,17 +717,19 @@ def defect_test(records: Iterable[dict], edit: str, a: Selector = "A", b: Select
 def mechanical_check(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", *,
                      match: str = "persona_seed", n_boot: int = 10000, seed: int = 0,
                      sample_size: Optional["SampleSize"] = None,
-                     attempted: Optional[Iterable[str]] = None) -> DefectResult:
+                     attempted: Optional[Iterable[str]] = None, required: int = MECHANICAL_PAIRS) -> DefectResult:
     """§4b mechanical check (plumbing only; must pass; reported separately; a fixed 100 pairs), amendment A6: scored on
     the ADD-TO-CART rate, one-sided (B lower), alpha 0.05, outside the Holm family. ``remove-add-to-cart`` removes
     only the Add to cart button, so the first-step outcome (which also counts option selects and checkout controls)
-    cannot fall by construction. ``sample_size`` is accepted for call compatibility and ignored: the count is fixed."""
+    cannot fall by construction. ``sample_size`` is accepted for call compatibility and ignored: the count is fixed.
+    ``required``: the pairs that must have run, 100 as registered; only a development run with a reduced
+    ``mechanical_pairs`` passes another number (the Test 2 runner refuses reduced sizes otherwise)."""
     if not edit:
         raise ValueError("mechanical_check needs an explicit edit name")
     ps = pairs(records, a, b, MECHANICAL_OUTCOME, edit=edit, match=match, attempted=attempted)
     e = effect(ps.pairs, MECHANICAL_OUTCOME, 0.95, n_boot, seed)
     return _defect(ps, edit, 0.05, ps.n > 0 and e.p_b_lower <= 0.05, e, e.p_b_lower, None,
-                   MECHANICAL_OUTCOME, MECHANICAL_WHY)
+                   MECHANICAL_OUTCOME, MECHANICAL_WHY, required=required)
 
 
 @dataclass
@@ -1126,7 +1132,8 @@ def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[st
     "underpowered" flag.
     ``attempted``: ``{"aa": ids, "determinism": ids, <edit>: ids}``, the persona ids each stage attempted (A6). When
     given, each stage is scored on exactly those personas and a session for any other persona raises
-    ``ExtraRecords``. ``requested``: ``{"aa": n, "determinism": n}``, the pairs 4a asked for (A6 minimum n)."""
+    ``ExtraRecords``. ``requested``: ``{"aa": n, "determinism": n}``, the pairs 4a asked for (A6 minimum n), and
+    optionally ``"mechanical": n`` (a development run with a reduced fixed count; 100 when absent)."""
     recs = list(records)
     att = dict(attempted or {})
     req = dict(requested or {})
@@ -1154,7 +1161,8 @@ def score(records: Iterable[dict], *, baseline_crowd: str, aa_crowd: Optional[st
 
     m = roles["mechanical"]
     if has(m):
-        r["mechanical"] = mechanical_check(recs, m, a_sel, b_sel, attempted=att.get(m), **kw)
+        r["mechanical"] = mechanical_check(recs, m, a_sel, b_sel, attempted=att.get(m),
+                                           required=req.get("mechanical", MECHANICAL_PAIRS), **kw)
     else:
         nr.append(f"4b mechanical check ({m}): not run")
     for key, edits, fam, label in (("defects", roles["defects"], defect_family, "4b behavioural defect"),

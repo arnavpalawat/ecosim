@@ -54,13 +54,15 @@ def _take(next_batch: NextBatch, n: int) -> list[Pair]:
     return got
 
 
-def run_pilot_then_fixed(next_batch: NextBatch, *, kind: str = "defect", pilot: int = PILOT_PAIRS) -> PilotRun:
-    """The pre-registered sample-size flow for one edit. ``kind``: ``"defect"`` (cap 250) or ``"neutral"`` (cap 300)."""
+def run_pilot_then_fixed(next_batch: NextBatch, *, kind: str = "defect", pilot: int = PILOT_PAIRS,
+                         bounds: Optional[tuple] = None) -> PilotRun:
+    """The pre-registered sample-size flow for one edit. ``kind``: ``"defect"`` (cap 250) or ``"neutral"`` (cap 300).
+    ``bounds``: ``(minimum, cap)`` for a development run with reduced sizes (``scorer.pilot_sample_size``)."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {sorted(KINDS)}")
     skind = KINDS[kind]
     drawn = _take(next_batch, pilot)
-    ss = scorer.pilot_sample_size(blind(drawn), skind)
+    ss = scorer.pilot_sample_size(blind(drawn), skind, bounds)
     target = max(ss.n, pilot)
     short = len(drawn) < pilot
     if not short and target > len(drawn):
