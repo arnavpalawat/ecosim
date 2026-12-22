@@ -51,6 +51,8 @@ class StepInfo:
     target_role: str | None
     target_name: str | None
     error: str | None
+    # the ``kind`` of the facts purchase_intent entry the target matched on this page (None when not purchase intent)
+    purchase_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,12 +126,15 @@ _JS_SCROLL_TOP = """(el) => {
 }"""
 
 
-async def _purchase_intent(page, node, store) -> bool:
+async def _purchase_kind(page, node, store) -> str | None:
+    """The ``kind`` of the first facts ``purchase_intent`` entry (for this page) whose selector matches the node."""
     if store is None or node is None:
-        return False
+        return None
     here = _page_key(page.raw.url)
-    sels = [r["selector"] for r in store.facts.get("purchase_intent", []) if here in {_page_key(u) for u in r["pages"]}]
-    return bool(sels) and bool(await node.evaluate(_JS_MATCHES, sels))
+    for r in store.facts.get("purchase_intent", []):
+        if here in {_page_key(u) for u in r["pages"]} and await node.evaluate(_JS_MATCHES, [r["selector"]]):
+            return r["kind"]
+    return None
 
 
 def _target_label(obs: Observation, target: str | None) -> tuple[str | None, str | None]:
@@ -151,7 +156,7 @@ async def execute(page, action: Action, obs: Observation, *, store=None) -> Step
     url_before = page.raw.url
     role, name = _target_label(obs, action.target)
     error: str | None = None
-    intent = False
+    kind: str | None = None
 
     if t == LEAVE:
         info = StepInfo(action, url_before, url_before, False, False, None, None, None)
@@ -179,7 +184,7 @@ async def execute(page, action: Action, obs: Observation, *, store=None) -> Step
                     why = await node.evaluate(_JS_SEARCH_CHECK)
                     if why:
                         raise IllegalAction(f"search: {why}")
-                intent = await _purchase_intent(page, node, store)
+                kind = await _purchase_kind(page, node, store)
         try:
             if t == CLICK:
                 await node.click(timeout=_ACTION_TIMEOUT_MS)
@@ -217,5 +222,5 @@ async def execute(page, action: Action, obs: Observation, *, store=None) -> Step
     except AttributeError:
         pass
     navigated = _strip_fragment(url_after) != _strip_fragment(url_before)
-    info = StepInfo(action, url_before, url_after, navigated, intent, role, name, error)
+    info = StepInfo(action, url_before, url_after, navigated, kind is not None, role, name, error, kind)
     return StepResult(obs=new_obs, done=False, info=info)

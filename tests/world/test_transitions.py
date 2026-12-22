@@ -632,6 +632,37 @@ def test_purchase_intent_matches_facts_selectors_on_product_page(env):
     env.with_page(PROD, body)
 
 
+def test_purchase_kind_names_the_facts_entry(env):
+    """add to cart -> add_to_cart, an option select -> option, a checkout control -> checkout, a plain link -> None."""
+    async def body(page):
+        obs = await read(page)
+        res = await go(page, A("select_option", el(obs, "select", "Size").id, value="12 x 16 in"), obs)
+        assert (res.info.purchase_kind, res.info.purchase_intent) == ("option", True)
+        res = await go(page, A("set_quantity", el(res.obs, "number", "Quantity").id, value=2), res.obs)
+        assert (res.info.purchase_kind, res.info.purchase_intent) == (None, False)
+        res = await go(page, A("click", el(res.obs, "button", "Add to cart").id), res.obs)
+        assert (res.info.purchase_kind, res.info.purchase_intent) == ("add_to_cart", True)
+        res = await go(page, A("click", link_to(res.obs, CHECKOUT, "Checkout").id), res.obs)
+        assert res.info.purchase_kind == "checkout"
+        assert (await go(page, A("read"), res.obs)).info.purchase_kind is None
+    env.with_page(PROD, body)
+
+
+def test_purchase_kind_none_for_plain_link_and_without_store(env):
+    async def body(page):
+        obs = await read(page)
+        e = [e for e in obs.elements if e.role == "link" and e.in_view and e.href in ("/about.html", "/shipping.html")][0]
+        res = await go(page, A("click", e.id), obs)
+        assert res.info.purchase_kind is None
+    env.with_page(PROD, body)
+
+    async def body2(page):
+        obs = await read(page)
+        res = await go(page, A("click", el(obs, "button", "Add to cart").id), obs, store=None)
+        assert res.info.purchase_kind is None
+    env.with_page(PROD, body2)
+
+
 @pytest.mark.parametrize("path", [HOME, WALL, PROD, CART, CHECKOUT])
 def test_purchase_intent_false_for_plain_links(env, path):
     """Links that no facts selector matches on that page (nav, breadcrumbs, 'Cart (n)') are not purchase intent."""

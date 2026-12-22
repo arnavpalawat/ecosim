@@ -105,6 +105,9 @@ On the mock store (`stores/tamsin-hollow`), through the real browser:
   1–99, and `execute` rejects a value outside the page's own limits with `IllegalAction`, changing nothing.
 - **`StepInfo` for target-less actions** (`back`, `read`, `leave`): `target_role` and `target_name` are `None`.
   `navigated` is True for a `back` that changed the URL.
+- **`StepInfo.purchase_kind`** (added for 2.4, additive): the `kind` of the facts `purchase_intent` entry (for the
+  current page) whose selector the target matches (`add_to_cart`, `option`, `checkout`), else `None`. First matching
+  entry wins. `purchase_intent` is exactly `purchase_kind is not None` (False when `store` is None).
 - **A stale observation whose target still resolves** (same id, same role and name) is executed normally: ids are
   the contract. `StaleObservation` is raised only when the id no longer resolves.
 
