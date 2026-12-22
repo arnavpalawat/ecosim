@@ -290,6 +290,45 @@ simulation checks of the statistics library (`docs/stats.md`). No model output h
   before any model's predictions are scored.
 
 
+### A4 (2026-12-22): how Test 1 actions are typed, and Test 2 scoring details. Before any model run.
+
+Based on mapping every recorded OPeRA action (`docs/opera-mapping.md`, `results/5.2-opera-mapping.md`; counts only,
+no model output) and on the scorer's written rules (`docs/scoring.md`).
+
+**Test 1 scores six action types:** `scroll_to`, `click_other`, `search`, `click_purchase`, `leave`, `back`.
+- §2's nine types can't all be determined on both sides for Amazon pages. Option and quantity choices there are
+  swatches and +/- buttons, which the model can only express as clicks. So `select_option` and `set_quantity` merge
+  into `click_other`.
+- `read` never occurs in the data. A predicted `read` counts as wrong and isn't a class.
+- **Purchase click, for Test 1, means OPeRA's `purchase` click type** (add to cart, buy now, checkout, subscribe).
+  Option selection isn't included here. §2's wider "first step" definition still applies to Test 2 on the mock store.
+- **Typing the model's predicted clicks:** a fixed rule on the element's role and name (add to cart, buy now,
+  checkout, place order, subscribe, or a button named exactly `Submit`, which is how Amazon's unlabelled Buy Now
+  input reads). Measured against OPeRA's own labels on all 2,996 matchable click targets: **precision 96.9%, recall
+  100%** (test users: 98.6% / 100%). The 11 false positives are a price-filter Submit button.
+- **Ceiling:** 11.9% of true purchase clicks have no element in the observation, so no model can select them.
+  Purchase recall is therefore reported with this ceiling stated.
+- **A search is one step:** the box click, the typing and the submit collapse into one `search`.
+- **Coverage:** 87.2% of recorded rows map. The rest are tab switches (6.7%) and new-page, reload and forward
+  navigations (6.0%), which aren't shopper actions in our vocabulary. They're excluded and counted, as §3 says. 306
+  synthetic `leave` steps are added (A1).
+- **Step pool for the 44 test users: 21,565 steps.** `scroll_to` 16,887; `click_other` 3,376; `search` 610;
+  `click_purchase` 312; `leave` 249; `back` 131. No class is under 20, so no merge into `other`.
+- **The Test 1 sample:** at most 20 random steps per test user (≤ 880), plus the rare set (`leave` + `click_purchase`
+  = 561 steps), so about 1,441 steps per run. Scrolling is 78% of the pool, which is why the primary metric is macro
+  recall.
+
+**Test 2 scoring details:**
+- **Sessions that end in `error`:** a pair is dropped if either side errored. The dropped pairs and error counts are
+  always reported. **If more than 5% of sessions on either side end in error, the comparison is unusable.** It's
+  reported as such and re-run after the cause is fixed. It's never interpreted.
+- **Unpaired personas** are listed and counted, never scored and never silently dropped.
+- **Go criterion 4** is read literally: at least 2 of 3 neutral edits pass and none fails. An edit with zero
+  discordant pairs (identical sessions) counts as a pass, labelled as a pipeline check.
+- "Steps to the first step" counts from 1. The price-related actions used in §4d are a fixed pattern on target names
+  (`docs/scoring.md`).
+
+
 Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
 - before 5.4's test run, add the frozen prompt and settings commit hash.
