@@ -164,8 +164,6 @@ def test_opera_data_is_gitignored():
 
 # ---- licence label ------------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="BUG: split() output / split.json (derived artifact) carries no licence "
-                                       "label; plan 5.1 asks for one on every derived artifact")
 def test_derived_split_artifact_carries_research_only_licence(tmp_path):
     """5.1 deliverable: a licence label on every derived artifact (split.json is derived from OPeRA user ids)."""
     base = _make_dir(tmp_path, _ids54())

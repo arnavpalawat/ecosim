@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+pytestmark = pytest.mark.slow  # every test drives the browser; kept out of the quick suite
+
 pytest.importorskip("playwright")
 from ecosim.world.browser import Browser  # noqa: E402
 from ecosim.world.store import load_store, serve  # noqa: E402

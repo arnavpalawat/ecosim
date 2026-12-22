@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow  # about 130 ctx subprocess runs; kept out of the quick suite
+
 REPO = Path(__file__).resolve().parents[2]
 CTX = REPO / "tools" / "ctx.py"
 PAST = "2000-01-01T00:00:00Z"

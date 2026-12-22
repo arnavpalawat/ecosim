@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+pytestmark = pytest.mark.slow  # most tests drive the browser; kept out of the quick suite
+
 pytest.importorskip("playwright")
 from ecosim.world.browser import Browser  # noqa: E402
 from ecosim.world.page_reader import read, read_html  # noqa: E402
