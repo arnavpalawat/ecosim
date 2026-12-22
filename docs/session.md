@@ -117,3 +117,49 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
   × A/B with a real edit, records valid, `exposed` set on B only.
 
 Out of scope here: reusing baseline sessions by forking at first exposure (3.2), scoring (3.3), stopping rules (3.4).
+
+## 3. Baseline reuse (3.2): `ecosim/simulation/baseline.py`
+
+One baseline crowd on the unedited page is the A side of every edit (pre-registration §4 and A3). For each edit, only
+the part of each session after the shopper first sees the change is run again.
+
+```python
+await record_baseline(store, personas, *, llm, crowd_id, out_path, model, prompt_commit, seed=0, ...)  # CrowdResult
+await compare_edit(store, edit, baseline_path, *, llm, out_path, model, prompt_commit, n_pairs=None, ...)  # CompareSummary
+```
+
+**Cache identity** (`<baseline>.meta.json`, written first by `record_baseline`): store slug, a fingerprint of every page
+of the store, the entry page's `page_hash`, model, prompt commit, seed, variant, and the session settings (entry path,
+`max_steps`, `max_tokens`, `temperature`). `compare_edit` takes the model and prompt commit it is being run with and
+raises `BaselineMismatch` on any difference. It never reuses a baseline silently.
+
+**Finding first exposure.** Each baseline session's actions are replayed on version B in the browser (no model; about
+0.45 s per step; sessions run concurrently, `concurrency=32`). Before each action the page is read; the replay stops at the
+first step where `variants.exposed(obs_B, changed)` is true, or where the reader text differs from the baseline's
+(`obs_hash`) with nothing flagged (counted as `changed_unflagged`; it should be 0). That replay page, already at step k,
+is handed to `run_session(resume_from=...)`, so there is one replay pass and no second one.
+
+**The three cases.**
+1. *Never exposed* (the replay matched to the end): the B record is the baseline record relabelled `page_version "B"`,
+   `page_hash` rewritten to B's, `forked_from = {baseline session, step: len(steps)}`. No model call, `usage.calls = 0`.
+2. *Exposed at step k*: the first k baseline steps are copied (not re-charged: `usage` counts steps from k on), history
+   and mental state are rebuilt from them, and `run_session` continues from step k on B.
+3. *Diverged* (the baseline's action at the step is not legal on B's page, because the edit removed or renamed what the
+   shopper used): that step is the exposure point; fork there as in 2. If the page refuses an action mid-replay, the
+   page is rebuilt cleanly with `fork.resume` for the first k actions.
+
+A baseline session that ended in `error` is not forked; its id is in `CompareSummary.baseline_errors`.
+
+**Summary** (`CompareSummary`): `never_exposed`, `exposed`, `diverged`, `changed_unflagged`, `calls_made`,
+`calls_full_rerun` (the baseline sessions' own calls, a proxy for a from-scratch B run), `calls_saved`, `usd_spent`.
+The proxy overstates the saving when the edit changes what shoppers do; the equivalence test also counts a real
+from-scratch run. Results are appended to `out_path` as they finish; a restart skips B sessions already there.
+
+**Equivalence** (`tests/simulation/test_baseline.py`, slow): with a deterministic scripted model, `compare_edit`'s B
+records equal a from-scratch B run with the same seeds, step for step (actions, observation hashes, exposure flags,
+outcomes), for an edit that changes some shoppers' behaviour (`vague-cta`) and one that removes what they used. This
+holds only while the model is a function of its messages and seed, which pre-registration §4a measures for the real one.
+
+**Stopping rules** (`ecosim/evaluation/stopping.py`, 3.4): `run_pilot_then_fixed` is the pre-registered flow (100 pairs,
+then the direction-blind pair count, caps 250 defect and 300 neutral). `screen_sequential` is the screening rule only,
+and must not be used for Test 2. Both take `next_batch(n) -> pairs`.
