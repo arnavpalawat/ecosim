@@ -98,4 +98,20 @@ out, never guessed.
   largest valid output fits in 700 tokens (estimate).
 - No model calls in these tests.
 
+## 6. Settled during implementation (2026-12-22)
+
+- **Messages:** `[0]` system; `[1]` user `"Current page:\n" + obs.text` (byte-identical across personas: the cacheable
+  prefix is `messages[:2]`); `[2]` user with the persona block, `So far:`, `Previous state:` and the instruction.
+- **History lines** append the chosen value or text: `2. select_option select "Size" = "12 x 16 in"`. Numbers are
+  positions in the whole history. An empty history reads `So far: (nothing yet)`.
+- **Previous state** reads `(none: just arrived)` only when the history is empty. With history but no state (OPeRA
+  replay), it reads `(none)`.
+- **`no_persona`** drops the persona block and the one persona **rule line** of the system text (two sentences).
+- **Forbidden topics:** the system text never hints at being tested or evaluated. The stage name `evaluate` is
+  allowed.
+- The system text explains the stage and state fields in one rule line, because the model isn't shown the schema.
+- `StepOutputError` (a `ValueError`) and `state_schema()` live in `mental_state.py`; `HistoryItem` lives in
+  `prompts.py`. `render_persona(None)` gives `Persona: not available.`; budgets are rounded to whole dollars.
+- Measured on the mock product page: input about 914 tokens, largest valid output about 530 tokens.
+
 Out of scope for 2.3: calling the model, retries, the session loop (2.5), log format (2.4), OPeRA history mapping (5.2).
