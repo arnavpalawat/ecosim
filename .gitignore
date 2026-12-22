@@ -1,0 +1,15 @@
+# Agent context: local only, shared across worktrees (docs/plan.md, 0.2)
+.context/
+
+# Secrets
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
