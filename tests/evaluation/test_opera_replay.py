@@ -92,8 +92,9 @@ class FakeLLM:
         self.lock, self.in_flight, self.max_in_flight = threading.Lock(), 0, 0
 
     def complete(self, messages, schema, *, max_tokens, temperature=0.0, name="response", meter=None, allocation=None,
-                 est_prompt_tokens=None, seed=None):
+                 est_prompt_tokens=None, seed=None, content_retry=True):
         assert temperature == 0.0 and max_tokens == 700
+        assert content_retry is False  # one greedy prediction per step: an invalid reply is final
         page = messages[1]["content"]
         sid, row = re.search(r"PAGE: (s\d)-(\d)", page).groups()
         idx = int(row)
@@ -267,23 +268,31 @@ def test_run_replay_refuses_without_commit_or_low_concurrency(opera, monkeypatch
 def test_run_replay_writes_resumes_without_duplicates(opera, monkeypatch, tmp_path):
     es = _entries(opera, monkeypatch)
     out = tmp_path / "res" / "m-full.jsonl"
-    kw = dict(model="m", variant="full", out_path=out, prompt_commit="abc1234", concurrency=4, allow_low_concurrency=True)
+    kw = dict(model="m", variant="full", out_path=out, prompt_commit="abc1234", concurrency=4, allow_low_concurrency=True,
+              prep_workers=0)
     first = FakeLLM(fail_after=7)  # the server dies after 7 calls
     s = R.run_replay(es, llm=first, **kw)
-    assert s["written"] == 7 and s["failed"] == len(es) - 7 and s["remaining"] == len(es) - 7
+    assert s["written"] == 7 and s["transport_failed"] == len(es) - 7 and s["remaining"] == len(es) - 7
     rows = R.load_rows(out)
-    assert len(rows) == 7
+    assert len(rows) == len(es)  # a failed call is a row (wrong), not an undone step
+    dead = [r for r in rows if r["transport_failed"]]
+    assert len(dead) == len(es) - 7 and all(r["pred"] is None and r["error"] == "LLMRequestError" and not r["invalid"]
+                                            and r["matched"] in (None, False) for r in dead)
     second = FakeLLM()
     s2 = R.run_replay(es, llm=second, **kw)
-    assert s2["done_before"] == 7 and s2["written"] == len(es) - 7 and s2["remaining"] == 0 and s2["stopped"] is None
+    assert s2["done_before"] == 7 and s2["retry_transport"] == len(es) - 7 and s2["never_attempted"] == 0
+    assert s2["written"] == len(es) - 7 and s2["remaining"] == 0 and s2["stopped"] is None
     rows = R.load_rows(out)
-    assert sorted(r["key"] for r in rows) == sorted(e["key"] for e in es)  # each once
+    assert sorted(r["key"] for r in rows) == sorted(e["key"] for e in es)  # each once: the failed rows were replaced
+    assert not any(r["transport_failed"] for r in rows)
     assert len(second.calls) == len(es) - 7
     s3 = R.run_replay(es, llm=FakeLLM(), **kw)
     assert s3["written"] == 0 and s3["remaining"] == 0
     log = [json.loads(l) for l in (tmp_path / "res" / "m-full.jsonl.log.jsonl").read_text().splitlines()]
     assert [l["event"] for l in log if l["event"] != "end"] == ["start", "resume", "resume"]
     assert log[0]["prompt_commit"] == "abc1234" and log[0]["licence"] == L.LICENCE
+    resume = next(l for l in log if l["event"] == "resume")
+    assert resume["retry_transport"] == len(es) - 7 and resume["never_attempted"] == 0
 
 
 def test_run_replay_keeps_many_calls_in_flight(opera, monkeypatch, tmp_path):
@@ -291,7 +300,7 @@ def test_run_replay_keeps_many_calls_in_flight(opera, monkeypatch, tmp_path):
 
     llm = FakeLLM(delay=0.15)
     R.run_replay(es, llm=llm, model="m", variant="full", out_path=tmp_path / "o.jsonl", prompt_commit="abc1234",
-                 concurrency=16)
+                 concurrency=16, prep_workers=0)
     assert llm.max_in_flight >= min(len(es), 6) >= 6  # all steps of the tiny sample overlap
 
 
@@ -301,14 +310,14 @@ def test_run_replay_stops_cleanly_on_budget(opera, monkeypatch, tmp_path):
     out = tmp_path / "o.jsonl"
     llm = FakeLLM()
     s = R.run_replay(es, llm=llm, model="m", variant="full", out_path=out, prompt_commit="abc1234", concurrency=2,
-                     allow_low_concurrency=True, meter=meter, allocation="x")
+                     allow_low_concurrency=True, meter=meter, allocation="x", prep_workers=0)
     assert s["stopped"].startswith("budget") and 0 < s["written"] < len(es)
     assert s["remaining"] == len(es) - s["written"] == len(es) - len(R.load_rows(out))
     assert meter.totals()["x"]["spent"] + meter.totals()["x"]["reserved"] <= 0.0005 + 1e-9
     # raise the cap and resume: finishes, no duplicates
     meter2 = Meter(tmp_path / "ledger.jsonl", allocations={"x": 1.0})
     s2 = R.run_replay(es, llm=FakeLLM(), model="m", variant="full", out_path=out, prompt_commit="abc1234",
-                      concurrency=2, allow_low_concurrency=True, meter=meter2, allocation="x")
+                      concurrency=2, allow_low_concurrency=True, meter=meter2, allocation="x", prep_workers=0)
     assert s2["remaining"] == 0 and len({r["key"] for r in R.load_rows(out)}) == len(es)
 
 
@@ -330,8 +339,14 @@ def _synthetic(n_users=12, copies=2):
 
 
 def _meta(usd_per_step, steps=1000, in_flight=30.0):
-    return {"gpu_usd_per_second": 0.001, "wall_seconds": usd_per_step * steps / 0.001, "steps": steps,
-            "mean_in_flight": in_flight, "gpu_type": "H100"}
+    secs = usd_per_step * steps / 0.001
+    return {"gpu_usd_per_second": 0.001, "wall_seconds": secs, "inference_seconds": secs, "prep_seconds": 0.0,
+            "steps": steps, "mean_in_flight": in_flight, "gpu_type": "H100"}
+
+
+def _b4(model, **over):
+    """The provenance of a B4 run that is the picked model's own no-persona run (matches _meta's sidecars)."""
+    return {"model": model, "meta": {"model": model, "variant": "no_persona", **over}}
 
 
 def _rows(entries, pred, usd=0.0, invalid=None):
@@ -375,7 +390,8 @@ def test_score_perfect_vs_always_scroll_and_baseline():
     assert P["scroll"]["recall_by_class"]["leave"]["recall"] == 0.0
     # leave: perfect P=R=1; always-scroll never predicts leave -> P=0, R=0
     assert P["perfect"]["leave"]["precision_uniform"] == 1.0 and P["perfect"]["leave"]["recall_all"] == 1.0
-    assert P["scroll"]["leave"]["f1"] == 0.0
+    assert P["scroll"]["leave"]["precision_uniform"] is None and P["scroll"]["leave"]["f1"] is None  # never predicted: n/a
+    assert P["scroll"]["leave"]["recall_all"] == 0.0
     # purchase recall counts uniform and rare steps; precision uniform only
     assert P["perfect"]["click_purchase"]["n_true_all"] == 24
     assert P["perfect"]["usd_per_step"] == pytest.approx(0.001) and P["perfect"]["gpu_usd_per_step"] == pytest.approx(0.002)
@@ -428,7 +444,8 @@ def test_decision_rule_branches():
     # best on a tie = the cheaper; the non-inferior-but-cheapest wins; a clearly worse cheap model is not eligible
     meta = {"hi": _meta(0.002), "lo": _meta(0.001), "weak": _meta(0.0001), "bad": _meta(0.0001)}
     kw["meta_by_model"] = meta
-    sc = R.score_replay({"hi": perfect_hi, "lo": perfect_lo, "weak": weak}, {"B1": b, "B3": b, "B4": perfect_lo}, **kw)
+    sc = R.score_replay({"hi": perfect_hi, "lo": perfect_lo, "weak": weak}, {"B1": b, "B3": b, "B4": perfect_lo},
+                        b4=_b4("lo"), **kw)
     d = sc["decision"]
     assert d["usable"] == ["hi", "lo", "weak"] and d["best"] == "lo"
     assert d["noninferiority"]["hi"]["noninferior"] and not d["noninferiority"]["weak"]["noninferior"]
@@ -436,7 +453,7 @@ def test_decision_rule_branches():
     assert d["persona_check"]["keep_persona"] is False and d["persona_check"]["p"] == 1.0  # identical to B4
     assert d["level"] == 0.975 and d["margin"] == 0.03
     # the persona helps: B4 is the always-scroll baseline
-    sc = R.score_replay({"lo": perfect_lo}, {"B1": b, "B3": b, "B4": bad}, **kw)
+    sc = R.score_replay({"lo": perfect_lo}, {"B1": b, "B3": b, "B4": bad}, b4=_b4("lo"), **kw)
     assert sc["decision"]["persona_check"]["keep_persona"] is True
     # no usable model: stop and report
     sc = R.score_replay({"bad": bad}, {"B1": b, "B3": b}, **kw)
@@ -480,15 +497,19 @@ def test_real_sample_counts_match_a4(monkeypatch):
     assert s["counts"]["tuning"]["users"] == 10
 
 
-def test_merge_basis_can_follow_the_pool_counts():
+def test_merge_follows_the_scored_sample_as_a5_says():
     es = _synthetic()
     perfect = _rows(es, lambda e: e["true"])
     b = _rows(es, lambda e: "scroll_to")
-    pool = {c: 1000 for c in CL} | {"back": 5}
-    sc = R.score_replay({"m": perfect}, {"B1": b, "B3": b}, n_boot=50, n_perm=200, merge_counts=pool)
-    assert sc["mapping"]["back"] == "other" and sc["merge_basis"] == "pool counts" and "other" in sc["merged_classes"]
+    sc = R.score_replay({"m": perfect}, {"B1": b, "B3": b}, n_boot=50, n_perm=200)
+    assert sc["mapping"]["back"] == "back" and sc["merge_basis"] == "scored steps"
+    thin = [e for e in es if e["true"] != "back" or e["user_id"] in {"u0", "u1"}]  # 4 back steps scored: under 20
+    p2, b2 = _rows(thin, lambda e: e["true"]), _rows(thin, lambda e: "scroll_to")
+    sc = R.score_replay({"m": p2}, {"B1": b2, "B3": b2}, n_boot=50, n_perm=200)
+    assert sc["mapping"]["back"] == "other" and "other" in sc["merged_classes"]
     assert sc["predictors"]["m"]["macro_recall"] == 1.0  # a rare type predicted for a rare type is right
-    assert R.score_replay({"m": perfect}, {"B1": b, "B3": b}, n_boot=50, n_perm=200)["mapping"]["back"] == "back"
+    import inspect
+    assert "merge_counts" not in inspect.signature(R.score_replay).parameters
 
 
 def test_rule_4_uses_measured_gpu_cost_not_token_prices():
@@ -540,7 +561,7 @@ def test_meta_sidecar_written_accumulated_and_pins_the_prompt(opera, monkeypatch
     es = _entries(opera, monkeypatch)
     out = tmp_path / "res" / "m-full.jsonl"
     kw = dict(model="m", variant="full", out_path=out, prompt_commit="abc1234", concurrency=16, sample_hash="h1",
-              gpu_type="H100", gpu_usd_per_second=0.001)
+              gpu_type="H100", gpu_usd_per_second=0.001, prep_workers=0)
     R.run_replay(es[:5], llm=FakeLLM(delay=0.1), **kw)
     meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
     assert meta["model"] == "m" and meta["variant"] == "full" and meta["prompt_commit"] == "abc1234"
@@ -611,3 +632,479 @@ def test_back_is_legal_from_the_second_row_of_a_session_only(opera, monkeypatch)
     R.replay_step(entries["s1:1"], llm=llm, model="m", variant="full", prompt_commit="abc1234")
     legal = lambda sc: {b["properties"]["type"]["const"] for b in sc["properties"]["action"]["oneOf"]}
     assert "back" not in legal(llm.schemas[0]) and "back" in legal(llm.schemas[1])
+
+
+# --------------------------------------------------------------------------------------------- review fixes (5.4)
+
+
+def _run_kw(tmp_path, **over):
+    return {**dict(model="m", variant="full", out_path=tmp_path / "res" / "m-full.jsonl", prompt_commit="abc1234",
+                   concurrency=4, allow_low_concurrency=True, prep_workers=0, sample_hash="H"), **over}
+
+
+def test_prompts_are_built_before_the_timed_window_and_the_budget_clock_covers_both(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    stamps = {"prep_end": 0.0, "first_call": None}
+    real = R.prepare_session
+
+    def slow(*a, **k):
+        time.sleep(0.2)
+        out = real(*a, **k)
+        stamps["prep_end"] = time.monotonic()
+        return out
+
+    monkeypatch.setattr(R, "prepare_session", slow)
+
+    class Stamp(FakeLLM):
+        def complete(self, *a, **k):
+            if stamps["first_call"] is None:
+                stamps["first_call"] = time.monotonic()
+            return super().complete(*a, **k)
+
+    meter = Meter(tmp_path / "ledger.jsonl", allocations={"x": 5.0})
+    R.run_replay(es, llm=Stamp(), meter=meter, allocation="x", gpu_usd_per_second=0.01, **_run_kw(tmp_path))
+    assert stamps["first_call"] >= stamps["prep_end"]  # no model call before every prompt is built
+    meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
+    assert meta["prep_seconds"] >= 0.2 * len({e["session_id"] for e in es}) * 0.9
+    assert meta["inference_seconds"] < meta["prep_seconds"]
+    assert meta["wall_seconds"] >= meta["prep_seconds"] + meta["inference_seconds"] - 0.05
+    # the budget's GPU clock ran for the whole time the server was up, prep included
+    assert meter.totals()["x"]["spent"] >= 0.01 * meta["wall_seconds"] * 0.9
+    # rule 4 prices the inference window only; the all-in figure (server up) is shown beside it
+    gc = R.gpu_cost({**meta, "mean_in_flight": 30.0})
+    assert gc["usd_per_step"] == pytest.approx(0.01 * meta["inference_seconds"] / meta["steps"])
+    assert gc["all_in_usd_per_step"] == pytest.approx(0.01 * meta["wall_seconds"] / meta["steps"])
+    assert gc["all_in_usd_per_step"] > gc["usd_per_step"]
+    assert R.gpu_cost({k: v for k, v in meta.items() if k != "inference_seconds"} | {"mean_in_flight": 30.0})["problem"]
+
+
+def test_prompts_built_in_worker_processes_equal_those_built_in_process(opera, monkeypatch):
+    es = _entries(opera, monkeypatch)
+    by: dict = {}
+    for e in es:
+        by.setdefault(e["session_id"], []).append(e)
+    surveys = R._survey_map()
+    a, fa, _ = R.prepare_all(by, surveys, "full", None, 0)
+    b, fb, info = R.prepare_all(by, surveys, "full", None, 2)
+    assert not fa and not fb and a == b and info["prep_workers"] == 2 and info["peak_rss_mb_worker"] > 0
+    with pytest.raises(ValueError):
+        R.run_replay(es, llm=FakeLLM(), prep_workers=5, **{k: v for k, v in _run_kw(Path("/nonexistent")).items()
+                                                           if k != "prep_workers"})
+
+
+def test_a_prepare_failure_leaves_steps_never_attempted_and_the_resume_counts_them(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    real = R.prepare_session
+
+    def broken(sid, *a, **k):
+        if sid == "s1":
+            raise RuntimeError("boom")
+        return real(sid, *a, **k)
+
+    monkeypatch.setattr(R, "prepare_session", broken)
+    s = R.run_replay(es, llm=FakeLLM(), **_run_kw(tmp_path))
+    n1 = sum(e["session_id"] == "s1" for e in es)
+    assert s["failed"] == n1 and s["written"] == len(es) - n1 and s["remaining"] == n1
+    monkeypatch.setattr(R, "prepare_session", real)
+    s2 = R.run_replay(es, llm=FakeLLM(), **_run_kw(tmp_path))
+    assert s2["never_attempted"] == n1 and s2["retry_transport"] == 0 and s2["remaining"] == 0
+
+
+def test_a_torn_last_line_is_dropped_on_resume_and_never_swallows_the_next_row(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    kw = _run_kw(tmp_path)
+    R.run_replay(es[:4], llm=FakeLLM(), **kw)
+    out = kw["out_path"]
+    out.write_text(out.read_text() + '{"key":"torn')
+    s = R.run_replay(es, llm=FakeLLM(), **kw)
+    assert s["never_attempted"] == len(es) - 4 and s["remaining"] == 0
+    rows, bad = R._read_rows(out)
+    assert bad == 0 and sorted(r["key"] for r in rows) == sorted(e["key"] for e in es)
+
+
+def test_resume_refuses_a_file_with_a_step_twice(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    kw = _run_kw(tmp_path)
+    R.run_replay(es[:3], llm=FakeLLM(), **kw)
+    out = kw["out_path"]
+    out.write_text(out.read_text() + out.read_text().splitlines()[0] + "\n")
+    with pytest.raises(ValueError, match="twice"):
+        R.run_replay(es, llm=FakeLLM(), **kw)
+
+
+class Flaky(FakeLLM):
+    """Answers like FakeLLM but reports a transport retry and the served model, and can fail in transport."""
+
+    def __init__(self, deadline_for=(), **kw):
+        super().__init__(**kw)
+        self.deadline_for = set(deadline_for)
+
+    def complete(self, messages, schema, **kw):
+        from ecosim.infrastructure.llm_client import LLMDeadlineError
+        sid = re.search(r"PAGE: (s\d)-(\d)", messages[1]["content"]).group(1)
+        if sid in self.deadline_for:
+            e = LLMDeadlineError("deadline")
+            e.transport_retries = 2
+            raise e
+        out, u = super().complete(messages, schema, **kw)
+        return out, Usage(u.prompt_tokens, 0, u.completion_tokens, u.latency_s, attempts=1, transport_retries=1,
+                          served_model="served-x")
+
+
+def test_rows_record_attempts_transport_retries_and_failures_count_as_wrong(opera, monkeypatch):
+    entries = {e["key"]: e for e in _entries(opera, monkeypatch)}
+    row = lambda k, llm: R.replay_step(entries[k], llm=llm, model="m", variant="full", prompt_commit="abc1234")
+    r = row("s1:2", Flaky())
+    assert (r["attempts"], r["transport_retried"], r["served_model"], r["transport_failed"]) == (1, True, "served-x", False)
+    r = row("s1:2", Flaky(deadline_for={"s1"}))  # still failing in transport after the client's retries
+    assert r["transport_failed"] and r["error"] == "LLMDeadlineError" and r["transport_retried"]
+    assert r["pred"] is None and r["invalid"] is False and r["matchable"] is True and r["matched"] is False
+    r = row("s2:2", Flaky())  # an invalid reply is final: scored wrong, with its billed tokens and one attempt
+    assert r["invalid"] and r["pred"] is None and r["attempts"] == 0 and r["error"] == "LLMOutputError"
+
+    class Bad(FakeLLM):
+        def complete(self, messages, schema, **kw):
+            e = LLMOutputError("bad json")
+            e.usage = Usage(prompt_tokens=123, completion_tokens=7, latency_s=0.5, attempts=1)
+            raise e
+
+    r = row("s1:2", Bad())
+    assert r["invalid"] and r["attempts"] == 1 and r["prompt_tokens"] == 123 and r["usd"] > 0 and not r["transport_failed"]
+
+
+def test_sidecar_records_what_makes_the_run_auditable(opera, monkeypatch, tmp_path):
+    from ecosim.infrastructure.llm_client import Config
+    es = _entries(opera, monkeypatch)
+
+    class Cfg(Flaky):
+        config = Config("http://x/v1", "Qwen/Qwen3-8B", "sk-SECRET", {"chat_template_kwargs": {"enable_thinking": False}})
+
+    kw = _run_kw(tmp_path, gpu_type="H100", gpu_usd_per_second=0.001)
+    R.run_replay(es, llm=Cfg(), **kw)
+    text = (tmp_path / "res" / "m-full.meta.json").read_text()
+    meta = json.loads(text)
+    assert "sk-SECRET" not in text and "api_key" not in text
+    assert meta["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert meta["configured_model"] == "Qwen/Qwen3-8B" and meta["served_models"] == ["served-x"]
+    assert meta["decoding"]["temperature"] == 0.0 and meta["decoding"]["content_retry"] is False
+    assert meta["gpu_usd_per_second"] == 0.001 and meta["gpu_usd_per_hour"] == pytest.approx(3.6) and meta["dev"] is False
+    assert meta["stopped"] is None and meta["inference_seconds"] > 0 and meta["prep_seconds"] >= 0
+    with pytest.raises(ValueError):  # nor another GPU rate: rule 4 multiplies the whole run's seconds by one rate
+        R.run_replay(es, llm=Cfg(), **{**kw, "gpu_usd_per_second": 0.002})
+    with pytest.raises(ValueError):  # another extra_body (thinking on) may not resume this run
+        class Other(Cfg):
+            config = Config("http://x/v1", "Qwen/Qwen3-8B", None, None)
+        R.run_replay(es, llm=Other(), **kw)
+
+
+def _git(repo, *a):
+    import os as _os, subprocess
+    env = {**_os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@x"}
+    return subprocess.run(["git", *a], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_prompt_commit_must_be_head_with_clean_prompt_files_unless_dev(opera, monkeypatch, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "ecosim" / "cognition").mkdir(parents=True)
+    prompts = repo / "ecosim" / "cognition" / "prompts.py"
+    prompts.write_text("A = 1\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "one")
+    head = _git(repo, "rev-parse", "HEAD")
+    assert R.verify_frozen_prompt(head[:10], repo) == head
+    with pytest.raises(ValueError, match="not HEAD"):
+        R.verify_frozen_prompt("deadbee", repo)
+    prompts.write_text("A = 2\n")  # an uncommitted prompt edit
+    with pytest.raises(ValueError, match="prompts.py"):
+        R.verify_frozen_prompt(head[:10], repo)
+    es = _entries(opera, monkeypatch)
+    with pytest.raises(ValueError):
+        R.run_replay(es, llm=FakeLLM(), repo_root=repo, **_run_kw(tmp_path, prompt_commit=head[:10]))
+    assert not (tmp_path / "res" / "m-full.jsonl").exists()
+    # a dev run goes ahead, is labelled so, and cannot be scored as Test 1
+    kw = _run_kw(tmp_path, prompt_commit=head[:10], dev=True, repo_root=repo)
+    R.run_replay(es, llm=FakeLLM(), **kw)
+    meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
+    assert meta["dev"] is True
+    rows = R.load_rows(kw["out_path"])
+    run = {"m": {"rows": rows, "meta": meta, "variant": "full"}}
+    with pytest.raises(R.IncompleteRun, match="dev run"):
+        R.check_runs(es, run, sample_hash="H")
+    R.check_runs(es, run, sample_hash="H", allow_dev=True)
+    with pytest.raises(ValueError):  # a dev sidecar cannot be resumed as a real run
+        R.run_replay(es, llm=FakeLLM(), **{**kw, "dev": False, "repo_root": None})
+
+
+def test_with_a_freeze_record_the_freeze_tool_must_pass_and_the_commit_is_the_frozen_one(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "ecosim" / "cognition").mkdir(parents=True)
+    (repo / "tools").mkdir()
+    (repo / "docs").mkdir()
+    prompts = repo / "ecosim" / "cognition" / "prompts.py"
+    prompts.write_text("A = 1\n")
+    # a stand-in for tools/freeze_prompt.py with the same interface: `--root R verify`, exit 0 or 1
+    (repo / "tools" / "freeze_prompt.py").write_text(
+        "import sys, pathlib\nroot = pathlib.Path(sys.argv[sys.argv.index('--root') + 1])\n"
+        "assert sys.argv[-1] == 'verify'\n"
+        "ok = (root / 'ecosim/cognition/prompts.py').read_text() == 'A = 1\\n'\n"
+        "print('OK' if ok else 'DRIFT: file ecosim/cognition/prompts.py: changed', file=sys.stderr)\n"
+        "sys.exit(0 if ok else 1)\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "the frozen prompt")
+    frozen = _git(repo, "rev-parse", "HEAD")
+    (repo / "docs" / "frozen_prompt.json").write_text(json.dumps({"commit": frozen}))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "record the freeze")  # HEAD is now past the frozen commit, as in the real workflow
+    head = _git(repo, "rev-parse", "HEAD")
+    assert head != frozen and R.verify_frozen_prompt(frozen[:10], repo) == frozen
+    with pytest.raises(ValueError, match="not the frozen commit"):
+        R.verify_frozen_prompt(head[:10], repo)
+    prompts.write_text("A = 2\n")
+    _git(repo, "commit", "-qam", "a prompt change after the freeze")  # committed, so the tree is clean: only the tool sees it
+    with pytest.raises(ValueError, match="verify failed.*DRIFT"):
+        R.verify_frozen_prompt(frozen[:10], repo)
+    prompts.write_text("A = 1\n")
+    _git(repo, "commit", "-qam", "undo")
+    assert R.verify_frozen_prompt(frozen[:10], repo) == frozen
+    (repo / "docs" / "frozen_prompt.json").write_text(json.dumps({"commit": "0" * 40}))
+    _git(repo, "commit", "-qam", "a record naming a commit that is not in this history")
+    with pytest.raises(ValueError):
+        R.verify_frozen_prompt("0" * 10, repo)
+
+
+def test_the_real_freeze_tool_has_the_interface_the_replay_calls():
+    root = Path(__file__).resolve().parents[2]
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, str(root / R.FREEZE_TOOL), "--root", str(root), "verify", "--help"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and R.FREEZE_RECORD == "docs/frozen_prompt.json"
+    # the symbols the tool hashes inside this module exist under those names
+    for name in ("prepare_step", "_prompt_history", "call_step", "MAX_TOKENS", "DECODE_SEED"):
+        assert hasattr(R, name)
+
+
+def test_sample_hash_covers_the_baseline_fit_the_seed_and_the_split(opera, monkeypatch):
+    monkeypatch.setattr(R, "UNIFORM_PER_USER", 100)
+    s = R.build_sample(_split(), write=False)
+    assert s["hash"] == R.compute_sample_hash(s)
+    tuning_sessions = sorted(sid for sid, (uid, _) in SESSIONS.items() if uid in _split()["tuning"])
+    assert s["fit_users"] == sorted(_split()["tuning"])
+    assert s["fit_sessions"] == tuning_sessions and s["split_hash"] == _split()["hash"] and s["seed"] == R.SAMPLE_SEED
+    fit = {**s["baseline_fit"], "n_steps": s["baseline_fit"]["n_steps"] + 1}
+    for k, v in (("seed", 1), ("split_hash", "other"), ("fit_sessions", []), ("fit_users", ["someone else"]),
+                 ("baseline_fit", fit)):
+        assert R.compute_sample_hash({**s, k: v}) != s["hash"], k
+    # a sample file from before this hash is refused with the way out
+    d = json.loads((opera / "test1_sample.json").read_text()) if (opera / "test1_sample.json").exists() else dict(s)
+    d.pop("fit_sessions")
+    (opera / "test1_sample.json").write_text(json.dumps(d))
+    with pytest.raises(AssertionError, match="rebuild"):
+        R.load_sample()
+
+
+def test_limit_sample_is_a_deterministic_dev_subset():
+    es = _synthetic()
+    a, b = R.limit_sample(es, 10), R.limit_sample(es, 10)
+    assert a == b and len(a) == 10 and R.limit_sample(es, None) == es and len(R.limit_sample(es, 10_000)) == len(es)
+
+
+def test_a_click_on_the_search_box_is_typed_search_like_the_truth(opera, monkeypatch):
+    entries = {e["key"]: e for e in _entries(opera, monkeypatch)}
+    r = R.replay_step(entries["s3:0"], llm=Scripted(("click", "Search")), model="m", variant="full", prompt_commit="abc1234")
+    assert (r["true"], r["pred"], r["matched"]) == ("search", "search", True)  # was click_other: wrong for a right action
+    r = R.replay_step(entries["s1:1"], llm=Scripted(("click", "Alpha")), model="m", variant="full", prompt_commit="abc1234")
+    assert r["pred"] == "click_other"
+
+
+# ---- refusing to score what is not a complete run
+
+
+def _good_run(es, h="H", commit="abc1234"):
+    rows = _rows(es, lambda e: e["true"])
+    for r in rows:
+        r["prompt_commit"], r["variant"] = commit, "full"
+    return {"rows": rows, "variant": "full", "meta": {**_meta(0.001), "prompt_commit": commit, "sample_hash": h,
+                                                      "stopped": None, "model": "m", "variant": "full"}}
+
+
+def test_a_complete_run_passes_the_check():
+    es = _synthetic()
+    R.check_runs(es, {"m": _good_run(es)}, sample_hash="H")
+
+
+@pytest.mark.parametrize("breakit,msg", [
+    (lambda r: r["rows"].__delitem__(slice(0, 3)), r"m: 141 rows for 144 sample steps \(3 missing, 0 not in the sample, 0 dup"),
+    (lambda r: r["rows"].append({**r["rows"][0], "key": "not:in-sample"}), "1 not in the sample"),
+    (lambda r: r["rows"].append(dict(r["rows"][0])), "1 duplicated"),
+    (lambda r: r["meta"].update(stopped="budget: x"), "was stopped"),
+    (lambda r: r["rows"][5].update(prompt_commit="def5678"), "2 prompt commit values"),
+    (lambda r: r["meta"].update(prompt_commit="def5678"), "prompt commit"),
+    (lambda r: r["meta"].update(sample_hash="other"), "sample hash differs"),
+    (lambda r: r["meta"].update(dev=True), "dev run"),
+    (lambda r: r.update(meta=None), "no run sidecar"),
+    (lambda r: [x.update(variant="no_persona") for x in r["rows"]], "not all variant full"),
+    (lambda r: [x.update(served_model="a" if i % 2 else "b") for i, x in enumerate(r["rows"])], "served model ids"),
+])
+def test_scoring_refuses_an_incomplete_or_mixed_run_and_names_the_predictor(breakit, msg):
+    es = _synthetic()
+    run = _good_run(es)
+    breakit(run)
+    with pytest.raises(R.IncompleteRun, match=msg) as e:
+        R.check_runs(es, {"m": run}, sample_hash="H")
+    assert str(e.value).startswith("refusing to score: m:") and "u0" not in str(e.value)  # no user ids
+
+
+def test_score_replay_refuses_through_the_check_and_on_duplicate_keys():
+    es = _synthetic()
+    b = _rows(es, lambda e: "scroll_to")
+    run = _good_run(es)
+    run["rows"] = run["rows"][:-5]
+    with pytest.raises(R.IncompleteRun, match="5 missing"):
+        R.score_replay({"m": run["rows"]}, {"B1": b, "B3": b}, n_boot=20, n_perm=50, sample=es, sample_hash="H",
+                       meta_by_model={"m": run["meta"]})
+    dup = _rows(es, lambda e: e["true"])
+    with pytest.raises(R.IncompleteRun, match="duplicated"):  # no last-one-wins, even without a sample to check against
+        R.score_replay({"m": dup + dup[:2]}, {"B1": b, "B3": b}, n_boot=20, n_perm=50)
+    good = _good_run(es)
+    sc = R.score_replay({"m": good["rows"]}, {"B1": b, "B3": b}, n_boot=30, n_perm=200, sample=es, sample_hash="H",
+                        meta_by_model={"m": good["meta"]})
+    assert sc["predictors"]["m"]["macro_recall"] == 1.0
+
+
+def test_report_shows_invalid_resent_and_failed_shares_and_never_predicted_precision():
+    es = _synthetic()
+    rows = _rows(es, lambda e: e["true"] if e["session_id"] != "s0" else "scroll_to")
+    for i, r in enumerate(rows):
+        r["transport_retried"] = i % 4 == 0
+        if r["session_id"] == "s1":
+            r["pred"], r["transport_failed"] = None, True
+        if r["session_id"] == "s2":
+            r["pred"], r["invalid"] = None, True
+    b = _rows(es, lambda e: "scroll_to")
+    sc = R.score_replay({"m": rows}, {"B1": b, "B3": b}, n_boot=30, n_perm=200, meta_by_model={"m": _meta(0.001)})
+    p = sc["predictors"]["m"]
+    assert p["invalid_rate"] == pytest.approx(6 / 72) and p["transport_failed_rate"] == pytest.approx(6 / 72)
+    assert p["transport_retried_rate"] == pytest.approx(18 / 72)
+    md = R.render_markdown(sc)
+    assert "Transport failed" in md and "Resent after a transport error" in md and "n/a" in md
+    assert "as amended by A1" in md and "section 6 says 51" in md
+    assert md.count(R.LABEL) >= 5  # the label sits under every table, not only at the top
+
+
+# ---- the persona check belongs to the pick
+
+
+_COMMON = {"prompt_commit": "abc1234", "sample_hash": "H", "served_models": ["served-x"],
+           "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+
+
+def _b4c(model, **over):
+    return _b4(model, **{**_COMMON, **over})
+
+
+@pytest.mark.parametrize("b4,why", [
+    (None, "no B4 provenance"),
+    (_b4c("other"), "not of the pick"),
+    (_b4c("lo", variant="full"), "not variant no_persona"),
+    (_b4c("lo", prompt_commit="zzz9999"), "prompt commit differs"),
+    (_b4c("lo", sample_hash="zzz"), "sample hash differs"),
+    (_b4c("lo", served_models=["another-model"]), "served model id differs"),
+    (_b4c("lo", extra_body={"chat_template_kwargs": {"enable_thinking": True}}), "extra_body differs"),
+])
+def test_persona_check_is_refused_unless_b4_is_the_picks_own_no_persona_run(b4, why):
+    es = _synthetic()
+    lo = _rows(es, lambda e: e["true"], usd=0.001)
+    bad = _rows(es, lambda e: "scroll_to")
+    metas = {"lo": {**_meta(0.001), **_COMMON}}
+    sc = R.score_replay({"lo": lo}, {"B1": bad, "B3": bad, "B4": bad}, n_boot=50, n_perm=500, meta_by_model=metas, b4=b4)
+    d = sc["decision"]
+    assert d["pick"] == "lo" and d["persona_check"] is None and why in d["persona_check_refused"]
+    assert "REFUSED" in " ".join(d["steps"]) and "persona check: REFUSED" in R.render_markdown(sc)
+
+
+def test_persona_check_runs_when_b4_matches_the_pick_and_has_a_secondary_breakdown_on_surveyed_users():
+    es = _synthetic()
+    lo = _rows(es, lambda e: e["true"], usd=0.001)
+    bad = _rows(es, lambda e: "scroll_to")
+    metas = {"lo": {**_meta(0.001), **_COMMON}}
+    b4 = _b4c("lo")
+    surveyed = {f"u{i}" for i in range(8)}  # 4 of the 12 users have no survey
+    sc = R.score_replay({"lo": lo}, {"B1": bad, "B3": bad, "B4": bad}, n_boot=50, n_perm=2000, meta_by_model=metas, b4=b4,
+                        survey_users=surveyed)
+    assert sc["decision"]["persona_check"]["keep_persona"] is True
+    ss = sc["survey_subset"]
+    assert ss["secondary"] and ss["n_users"] == 8 and ss["n_users_without_survey"] == 4 and ss["n_steps"] == 8 * 12
+    assert ss["predictors"]["lo"]["macro_recall"] == 1.0 and ss["persona_check"]["keep_persona"] is True
+    md = R.render_markdown(sc)
+    assert "Secondary (A1): users who have a survey" in md and "Persona check on these users only" in md
+    # nobody has a survey: no breakdown, no crash
+    assert R.score_replay({"lo": lo}, {"B1": bad, "B3": bad}, n_boot=20, n_perm=100, survey_users=set())["survey_subset"] is None
+
+
+# ---- the command line
+
+
+@pytest.fixture
+def cli(opera, monkeypatch, tmp_path):
+    import argparse
+    import importlib
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(root))
+    E = importlib.import_module("ecosim_replay")
+    monkeypatch.setattr(R, "UNIFORM_PER_USER", 100)
+    R.build_sample(_split())  # writes the sample file in the fixture's data dir
+    monkeypatch.setattr(E, "ROOT", tmp_path)
+    monkeypatch.setenv("ECOSIM_SPEND_LEDGER", str(tmp_path / "ledger.jsonl"))
+    monkeypatch.setattr(E, "Client", lambda cfg: FakeLLM())
+    monkeypatch.setattr(E.Config, "from_env", classmethod(lambda cls, env=None: None))
+    monkeypatch.setattr(E, "_git_short", lambda: "abc1234")
+
+    def args(**kw):
+        d = dict(model="m", variant="full", sample="tuning", limit=None, allocation="test1-dev", concurrency=16,
+                 prompt_commit=None, gpu_type="H100", gpu_usd_per_hour=4.29, dev=False, prep_workers=0, out=None,
+                 results_dir=None)
+        return argparse.Namespace(**{**d, **kw})
+
+    return E, args
+
+
+def test_cli_refuses_test_runs_without_a_frozen_commit_and_dev_on_test_users(cli, capsys):
+    E, args = cli
+    assert E.cmd_run(args(sample="test", prompt_commit=None)) == 2
+    assert E.cmd_run(args(sample="test", dev=True)) == 2 and "tuning users" in capsys.readouterr().out
+    assert E.cmd_run(args(sample="tuning", limit=5)) == 2 and "dev run" in capsys.readouterr().out  # a subset is dev
+    assert E.cmd_run(args(sample="tuning", prompt_commit="abc1234")) == 2  # tmp_path is not a git repo at that commit
+    assert "refusing to run" in capsys.readouterr().out
+
+
+def test_cli_dev_run_is_labelled_and_scores_only_as_tuning(cli, capsys, tmp_path):
+    E, args = cli
+    assert E.cmd_run(args(dev=True)) == 0
+    meta = json.loads((tmp_path / "results" / "test1-dev" / "m-full.meta.json").read_text())
+    assert meta["dev"] is True and meta["prompt_commit"] == "abc1234" and meta["gpu_type"] == "H100"
+    out = capsys.readouterr().out
+    assert "allocation test1-dev" in out
+    # the dev sidecar is accepted for tuning users and refused as Test 1
+    s = R.load_sample()
+    rows = R.load_rows(tmp_path / "results" / "test1-dev" / "m-full.jsonl")
+    run = {"m": {"rows": rows, "meta": meta, "variant": "full"}}
+    R.check_runs(s["tuning"], run, sample_hash=s["hash"], allow_dev=True)
+    with pytest.raises(R.IncompleteRun, match="dev run"):
+        R.check_runs(s["tuning"], run, sample_hash=s["hash"])
+    # score refuses a run whose file lost rows
+    path = tmp_path / "results" / "test1-dev" / "m-full.jsonl"
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:-2]))
+    capsys.readouterr()
+    assert E.cmd_score(argparse_ns(sample="tuning", models=["m"])) == 2
+    assert "refusing to score: m:" in capsys.readouterr().out
+
+
+def argparse_ns(**kw):
+    import argparse
+    return argparse.Namespace(**{**dict(sample="test", models=[], b4_model=None, n_boot=20, n_perm=50, out=None, results_dir=None),
+                                 **kw})
