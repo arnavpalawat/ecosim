@@ -472,3 +472,36 @@ def test_prompt_commit_must_match_head_and_prompt_files_must_be_clean(monkeypatc
     with pytest.raises(ValueError, match="uncommitted"):
         O.check_prompt_commit("abc1234")
     O.check_prompt_commit("whatever", allow_dirty=True)
+
+
+# ------------------------------------------------------------------ duplicate session ids are refused
+
+def test_by_session_id_refuses_two_sessions_with_one_id():
+    recs = [{"session_id": "c/none/A"}, {"session_id": "c/p1/A"}, {"session_id": "c/none/A"}]
+    with pytest.raises(O.DuplicateSessionIds, match=r"1 id\(s\), e\.g\. 'c/none/A'"):
+        O.by_session_id(recs, "x.jsonl")
+    assert list(O.by_session_id(recs[:2], "x.jsonl")) == ["c/none/A", "c/p1/A"]
+
+
+@sync
+async def test_a_crowd_file_with_duplicate_session_ids_is_refused_before_any_session(store, tmp_path):
+    ps, out = sample(2, 7), tmp_path / "o.jsonl"
+    await crowd(store, ps, Fake(delay=0), Env(), out)
+    _append(out, _read(out)[0])                                    # the same session id twice
+    f = Fake(delay=0)
+    with pytest.raises(O.DuplicateSessionIds, match="more than one session with the same id"):
+        await crowd(store, ps, f, Env(), out)
+    assert f.calls == []
+
+
+@sync
+async def test_a_session_that_comes_back_under_another_id_is_not_written(store, tmp_path):
+    """What N sessions run with ``persona=None`` would do: all come back as ``<crowd>/none/<version>``."""
+    class Anonymous(Fake):
+        async def __call__(self, *a, **k):
+            rec = await super().__call__(*a, **k)
+            return {**rec, "session_id": f"c1/none/{rec['page_version']}", "persona": None}
+    ps, out = sample(3, 7), tmp_path / "o.jsonl"
+    with pytest.raises(O.DuplicateSessionIds, match="must keep its own persona's id"):
+        await crowd(store, ps, Anonymous(delay=0), Env(), out)
+    assert not out.exists() or _read(out) == []

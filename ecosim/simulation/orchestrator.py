@@ -124,6 +124,31 @@ class ResumeMismatch(RuntimeError):
     """An existing record in the output file was made under different settings than the run that would skip it."""
 
 
+class DuplicateSessionIds(RuntimeError):
+    """Two sessions of one crowd file share a session id. Pairing, resume and scoring all key on it, so a file like
+    that is refused, never read with one record silently standing in for the other."""
+
+
+def by_session_id(records, out_path) -> dict[str, dict]:
+    """``{session_id: record}`` for a crowd file's records; ``DuplicateSessionIds`` if two share an id.
+
+    A session id is ``<crowd>/<persona_id>/<version>``. The crowd runner always has a persona per session (also
+    with ``variant="no_persona"``, which only leaves the persona block out of the prompt: the record keeps the
+    sampled persona, so the id stays unique). An id of ``<crowd>/none/<version>`` comes only from a session run
+    with ``persona=None``, one at a time; several of those in one file would collide here."""
+    out: dict[str, dict] = {}
+    dup: list[str] = []
+    for r in records:
+        sid = r["session_id"]
+        if sid in out and sid not in dup:
+            dup.append(sid)
+        out[sid] = r
+    if dup:
+        raise DuplicateSessionIds(f"{out_path} holds more than one session with the same id ({len(dup)} id(s), e.g. "
+                                  f"{dup[0]!r}); refusing to pair, resume or score it")
+    return out
+
+
 def check_model(llm, model: str) -> None:
     """``model`` goes into every record, so it must be the model the client really calls (when it says which)."""
     configured = getattr(getattr(llm, "config", None), "model", None)
@@ -361,9 +386,11 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
         for i, p, v in work}
 
     # resume: session ids already on disk, which must have been made under this run's settings
+    if len(expected) != len(work):       # cannot happen while persona ids and labels are unique (checked above)
+        raise DuplicateSessionIds(f"crowd {crowd_id!r} would produce {len(work) - len(expected)} duplicate session ids")
     existing: dict[str, dict] = {}
     try:
-        existing = {r["session_id"]: r for r in log.read_jsonl(out_path)}
+        existing = by_session_id(log.read_jsonl(out_path), out_path)
     except FileNotFoundError:
         pass
     check_resume(existing, expected, out_path)
@@ -440,6 +467,11 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
                             result.dropped_usd += prices.cost(probe.usage)
                             last = e
                             continue
+                        if rec.get("session_id") != sid:     # e.g. a session run with persona=None: ".../none/..."
+                            raise DuplicateSessionIds(
+                                f"session {sid!r} came back as {rec.get('session_id')!r}: every session of a crowd "
+                                "must keep its own persona's id (variant 'no_persona' drops the persona from the "
+                                "prompt, not from the record); not written")
                         log.append_jsonl(out_path, rec)
                         result.completed.append(sid)
                         u = rec.get("usage") or {}

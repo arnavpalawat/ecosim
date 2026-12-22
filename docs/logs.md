@@ -48,6 +48,14 @@ these records as they are: its mock generator writes through `SessionLog` too (d
 ```
 
 Definitions:
+- **`session_id` and `persona`** (clarified 2026-12-22): the id is `<crowd_id>/<persona_id>/<page_version>`, and
+  `<persona_id>` is `none` only when `persona` is `null`, i.e. a single session run with no persona at all
+  (`run_session(persona=None)`). **A crowd never does that.** With `variant: "no_persona"` the crowd runner still
+  samples a persona per shopper and keeps it in the record; the variant only leaves the persona block out of the
+  prompt. So N no-persona shoppers have N different ids, and pairing, resume and scoring work as for `full`. Two
+  sessions with one id in a crowd file are refused: `orchestrator.by_session_id` raises `DuplicateSessionIds` when a
+  crowd or a baseline reuse reads such a file, and the crowd runner does not write a session whose id is not the
+  one it was started for.
 - **`page_hash`** names the page **version** the step was taken on (from 1.6's `page_hash`). It doesn't change with
   scrolling. **`obs_hash`** is the hash of the exact observation text shown (1.3).
 - **`section`**: the one section the shopper is "in" at this step. It's the in-view section with the most visible

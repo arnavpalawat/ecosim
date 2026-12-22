@@ -57,3 +57,25 @@ def test_six_personas_on_a_and_b(tmp_path):
     res2 = asyncio.run(O.run_crowd(STORE, {"A": None, "B": EDIT}, personas, llm=llm, crowd_id="e2e", out_path=out,
                                    model="fake", prompt_commit="abc1234", seed=3, concurrency=4, allow_dirty=True))
     assert len(res2.skipped) == 12 and res2.completed == [] and len(list(read_jsonl(out))) == 12
+
+
+def test_a_no_persona_crowd_keeps_one_unique_stable_id_per_shopper_and_resumes(tmp_path):
+    """``variant="no_persona"`` leaves the persona block out of the prompt, not the persona out of the record: N
+    shoppers have N session ids (never ``<crowd>/none/<version>``), the pairs match, and a second run skips them."""
+    personas = sample(4, 0)
+    out = tmp_path / "np.jsonl"
+    llm = FakeLLM(script)
+    kw = dict(llm=llm, crowd_id="np", out_path=out, model="fake", prompt_commit="abc1234", seed=3, concurrency=4,
+              allow_dirty=True, variant="no_persona")
+    res = asyncio.run(O.run_crowd(STORE, {"A": None, "B": EDIT}, personas, **kw))
+    assert res.failed == [] and res.stopped is None and len(res.completed) == 8 and res.complete_pairs == 4
+    recs = list(read_jsonl(out))
+    assert all(validate_record(r) == [] and r["variant"] == "no_persona" for r in recs)
+    ids = [r["session_id"] for r in recs]
+    assert sorted(ids) == sorted(f"np/{p.persona_id}/{v}" for p in personas for v in "AB") and "none" not in "".join(ids)
+    assert O.by_session_id(recs, out).keys() == set(ids)
+    assert {r["persona"]["persona_id"] for r in recs} == {p.persona_id for p in personas}
+    assert all("Persona:" not in c["messages"][2]["content"] for c in llm.calls) and llm.calls
+    n = len(llm.calls)
+    res2 = asyncio.run(O.run_crowd(STORE, {"A": None, "B": EDIT}, personas, **kw))
+    assert len(res2.skipped) == 8 and res2.completed == [] and len(llm.calls) == n
