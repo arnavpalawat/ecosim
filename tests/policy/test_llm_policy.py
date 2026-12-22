@@ -323,3 +323,30 @@ def test_a_fork_carries_the_tracker_from_the_replayed_prefix():
     carried, fresh = run(go(True)), run(go(False))
     assert "Pages visited: this page." in fresh
     assert "Pages visited: this page." not in carried and "Pages visited:" in carried
+
+
+def test_a_forked_prompt_is_byte_identical_to_the_baseline_prompt_at_the_fork_step():
+    """Every path that rebuilds a prompt from a replay must feed the tracker the replayed pages (find_fork does)."""
+    import copy as _copy
+    from ecosim.simulation import baseline as BL
+    base_llm = FakeLLM(lambda pg, n: shopper(pg))
+    full = run(session(base_llm))
+    rec = _copy.deepcopy(full)
+    rec["outcome"]["end"] = "step_cap"          # makes find_fork stop one step before the end: a real fork
+    k = len(rec["steps"]) - 1
+    none = V.ChangedIds(frozenset(), frozenset(), frozenset())
+
+    async def go():
+        with V.apply(STORE, None) as srv:
+            async with Browser() as b:
+                fork = await BL.find_fork(b, srv.url, STORE, None, none, rec, "/index.html")
+                assert fork is not None and fork.step == k and fork.seen is not None
+                rf = {"replay": fork.replay, "steps": rec["steps"][:k], "session_id": rec["session_id"],
+                      "history": fork.history, "state": MentalState.from_dict(rec["steps"][k - 1]["state"]),
+                      "seen": fork.seen}
+                llm = FakeLLM(lambda pg, n: shopper(pg))
+                await run_session(b, llm, PERSONAS[0], cfg(), base_url=srv.url, resume_from=rf)
+                return llm.calls[0]["messages"]
+    forked = run(go())
+    assert forked == base_llm.calls[k]["messages"]
+    assert "already looked at" in forked[2]["content"] or "Not yet looked at" in forked[2]["content"]
