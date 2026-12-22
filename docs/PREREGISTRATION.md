@@ -358,7 +358,7 @@ test-user predictions).
   record browser history.
 
 
-### A6 (2026-12-22): fixes from independent reviews of both test paths. Before any model run. **DRAFT: awaiting the human's approval.**
+### A6 (2026-12-22): fixes from independent reviews of both test paths. Before any model run. Approved by the human (2026-12-22).
 
 Two independent reviews of the code that runs Test 1 and Test 2 found places where the rules above were ambiguous,
 or where a rule could not work as written. No model output on test users, and no Test 2 session, existed when these
