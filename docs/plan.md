@@ -88,6 +88,8 @@ graph LR
   P42 --> P43
   P32 --> P43
   P34 --> P43
+  P56 --> P42
+  P56 --> P44
   P31 --> P44[4.4 persona coherence + endings]
   P33 --> P44
   P43 --> P45[4.5 rung-0 report]
@@ -112,7 +114,6 @@ graph LR
   P62 --> P64[6.4 LoRA + mental state]
   P63 --> P64
   P64 --> P65[6.5 imitation eval]
-  P56 --> P65
   P45 --> P65
 ```
 
@@ -139,21 +140,21 @@ graph LR
 | 3.4 | Sequential stopping | 3.1, 3.3, 0.4 | 4.3 | — | S |
 | 3.5 | Checker tier | 3.1 | 4.5 | G5 | S |
 | 4.1 | Test-page suite (defects + neutral edits) | 1.6 | 4.3 | — | M |
-| 4.2 | A/A noise test | 3.1, 3.3 | 4.3 | — | S |
+| 4.2 | A/A noise test | 3.1, 3.3, 5.6 | 4.3 | — | S |
 | 4.3 | Sensitivity + invariance runs | 4.1, 4.2, 3.2, 3.4 | 4.5 | — | M |
-| 4.4 | Persona coherence + ending mix | 3.1, 3.3 | 4.5 | — | S |
+| 4.4 | Persona coherence + ending mix | 3.1, 3.3, 5.6 | 4.5 | — | S |
 | 4.5 | Rung-0 report + go/no-go | 4.3, 4.4, 3.5 | 6.5 | — | S |
 | 5.1 | OPeRA intake | 0.4 | 5.2, 5.3 | G3 | S |
 | 5.2 | OPeRA → our action vocabulary | 5.1, 1.4 | 5.4, 6.1 | — | M |
 | 5.3 | OPeRA pages → our page-reader format | 5.1, 1.3 | 5.4, 6.1 | — | L |
 | 5.4 | Replay harness (teacher-forced) | 5.2, 5.3, 2.3, 2.1 | 5.5 | — | M |
 | 5.5 | Baselines | 5.4 | 5.6 | — | S |
-| 5.6 | Model comparison + pick | 5.5 | 6.5 | — | M |
+| 5.6 | Model comparison + pick | 5.5 | 4.2, 4.4 | — | M |
 | 6.1 | SFT data builder | 5.2, 5.3 | 6.2, 6.3 | — | M |
 | 6.2 | Mental-state pseudo-labels | 6.1, 2.3 | 6.4 | — | M |
 | 6.3 | LoRA, actions only (Qwen3-8B) | 6.1, 2.1 | 6.4 | G4 | M |
 | 6.4 | LoRA with mental state | 6.2, 6.3 | 6.5 | G4 | M |
-| 6.5 | Imitation evaluation | 6.4, 5.6, 4.5 | — | — | M |
+| 6.5 | Imitation evaluation | 6.4, 4.5 | — | — | M |
 
 **Critical path (14 steps):** 0.1 → 0.2 → 0.3 → 1.2 → 1.3 → 1.4 → 2.3 → 2.4 → 2.5 → 3.1 → 4.2 → 4.3 → 4.5 → 6.5.
 **1.3 (page reader)** is the largest item on it. Slippage there delays everything.
@@ -162,7 +163,9 @@ graph LR
 
 | Wave | Micro-phases |
 |---|---|
-| 1–3 | 0.1 → 0.2 → 0.3 (sequential: the foundation) |
+| 1 | 0.1 |
+| 2 | 0.2 |
+| 3 | 0.3 |
 | 4 | 0.4, 1.1, 1.2, 2.1, 2.2 |
 | 5 | 1.3, 5.1 |
 | 6 | 1.4, 1.6, 5.3 |
@@ -171,7 +174,9 @@ graph LR
 | 9 | 2.5, 3.3, 5.5, 6.2, 6.3 |
 | 10 | 3.1, 5.6, 6.4 |
 | 11 | 3.2, 3.4, 3.5, 4.2, 4.4 |
-| 12–14 | 4.3 → 4.5 → 6.5 |
+| 12 | 4.3 |
+| 13 | 4.5 |
+| 14 | 6.5 |
 
 **Parallel lanes after 0.3** (one git worktree each; claims stop collisions):
 - **Lane A, environment:** 1.2 → 1.3 → 1.4 → 1.5 / 1.6
@@ -466,7 +471,7 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Context:** Claim: `tests/suite/`. Contract out: the edit list with expected direction for each.
 
 ### 4.2 A/A noise test
-**Needs:** 3.1, 3.3 · **Unblocks:** 4.3 · **Size:** S
+**Needs:** 3.1, 3.3, 5.6 · **Unblocks:** 4.3 · **Size:** S
 - **Goal:** measure the noise floor. **Run this before any A/B claim.**
 - **Deliverables:** the same page vs itself, many crowds; the false-alarm rate.
 - **Done when:** the rate is reported against the 0.4 threshold (≤5%). If it fails, stop and report.
@@ -480,7 +485,7 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Context:** Load: 0.4, the 4.1 list. Contract out: the scorecard.
 
 ### 4.4 Persona coherence + ending mix
-**Needs:** 3.1, 3.3 · **Unblocks:** 4.5 · **Size:** S
+**Needs:** 3.1, 3.3, 5.6 · **Unblocks:** 4.5 · **Size:** S
 - **Goal:** price-sensitive shoppers act price-sensitive; sessions end the way real ones do.
 - **Deliverables:** behaviour compared by persona group; shares of sessions ending in buying, leaving, or hitting the step cap.
 - **Done when:** both reports exist with CIs.
@@ -542,7 +547,9 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Context:** Contract out: baseline numbers.
 
 ### 5.6 Model comparison + pick
-**Needs:** 5.5 · **Unblocks:** 6.5 · **Size:** M
+**Needs:** 5.5 · **Unblocks:** 4.2, 4.4 · **Size:** M
+- **Budget note (pre-registration §0):** Test 1 runs before Test 2 and picks the model; Test 2 runs once, on the pick.
+  If G3 isn't given, 4.2 and 4.4 run on Qwen3-30B-A3B instead and the pick waits.
 - **Goal:** choose the crowd model with data, under the 0.4 decision rule.
 - **Deliverables:** Qwen3-8B vs Qwen3-30B-A3B (± a reference model) on ~1,000 test steps plus every leave and buy step.
   Paired, user-level bootstrap CIs; cost per step. Prompts frozen first; the test set is run **once**.
@@ -586,7 +593,7 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Context:** Contract out: a second adapter id.
 
 ### 6.5 Imitation evaluation
-**Needs:** 6.4, 5.6, 4.5 · **Unblocks:** — · **Size:** M
+**Needs:** 6.4, 4.5 · **Unblocks:** — · **Size:** M
 - **Goal:** did training make shoppers more human, without breaking the crowd?
 - **Deliverables:** Test 1 on held-out users (both adapters vs the 5.6 pick); the Phase 4 checks re-run (fine-tuning
   can make a model ignore a missing price); closed-loop totals (session length, action mix, where people leave)
