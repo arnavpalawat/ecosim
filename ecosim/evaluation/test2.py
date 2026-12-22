@@ -108,6 +108,7 @@ class Test2Config:
     reuse_factor: float = REUSE_FACTOR
     allocation: str = ALLOCATION
     n_boot: int = 10000             # paired-bootstrap resamples (tests lower it)
+    edits: Optional[tuple] = None   # run only these edits (tiny test configurations); None = all seven
 
     @property
     def defect_cap(self) -> int:
@@ -197,12 +198,14 @@ def _meter_step_usd(prices: Optional[Prices] = None) -> float:
 
 def _stage_list(cfg: Test2Config) -> list[tuple[str, str, int, bool]]:
     """(stage, group, worst-case sessions, from_scratch)."""
+    keep = (lambda e: cfg.edits is None or e in cfg.edits)
     out = [("baseline", "baseline", cfg.n_baseline, True),
            ("determinism", "4a", cfg.determinism_pairs, True),
            ("null-symmetry", "4a", cfg.null_pairs, True),
-           (f"edit:{MECHANICAL}", "4b", cfg.mechanical_pairs, False)]
-    out += [(f"edit:{e}", "4b", cfg.defect_cap, False) for e in DEFECTS]
-    out += [(f"edit:{e}", "4c", cfg.neutral_cap, False) for e in NEUTRAL]
+           ]
+    out += [(f"edit:{MECHANICAL}", "4b", cfg.mechanical_pairs, False)] if keep(MECHANICAL) else []
+    out += [(f"edit:{e}", "4b", cfg.defect_cap, False) for e in DEFECTS if keep(e)]
+    out += [(f"edit:{e}", "4c", cfg.neutral_cap, False) for e in NEUTRAL if keep(e)]
     return out
 
 

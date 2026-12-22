@@ -2,120 +2,113 @@
 
 Session logs in (`docs/logs.md`, one dict per session), the pre-registered numbers and verdicts out. Pure Python: no
 browser, no model. Statistics come from `ecosim/evaluation/stats.py` (`docs/stats.md`). The scorer reports; the human
-decides. This file was rewritten from the code after the original was lost (uncommitted, in a worktree cleanup), so it
-describes the code as it stands. `docs/PREREGISTRATION.md` A4 refers to it.
+decides. This file was rewritten from the code after the original was lost (uncommitted, in a worktree cleanup), then
+revised after an independent review of the scorer against the pre-registration. `docs/PREREGISTRATION.md` A4 refers
+to it.
+
+The pre-registered path has no analyst knobs: `score()` and `go_no_go()` hard-wire the outcome (`first_step`), the
+alphas (0.05; Holm over each family of 3), the margins (10 and 5 points), the error rule and the pairing keys. The
+only human input is `warning_explained` on `go_no_go`. Edit names come from `stores/tamsin-hollow/edits/manifest.json`
+(`edit_roles()`).
 
 ## Choices that go beyond the pre-registration's text
 
-Everything below is a decision the text left open. A4 records most of them; the rest are listed so they can be
-amended before the run they affect.
-
-1. **Error sessions.** A pair is dropped if either side ended in `error` (`errors="exclude"`, the default). The
-   dropped pairs and the error counts are always reported. `errors="as_failure"` keeps those pairs with the outcome as
-   logged; it is a sensitivity option and never the default. **A4 cutoff:** if MORE than 5% of the sessions on either
-   side ended in error, the comparison is **unusable**: its verdict says so, it cannot pass, and it is never
-   interpreted. The share is measured over the sessions whose pair key is on both sides (the ones a pair could be made
-   from), per side, before errors are excluded. Exactly 5% is still usable. The cutoff applies under both error rules.
-   An unusable invariance edit is classified `unusable` (not `inconclusive`) and blocks go criterion 4 until it is
-   re-run (this reading of criterion 4 is ours; A4 says only "unusable, re-run").
-2. **Unpaired personas** (a key on one side only) are listed and counted, never scored and never silently dropped.
-   If several sessions on one side share a key, the first in file order is kept and the extras are counted
-   (`duplicate_sessions`).
-3. **Pairing key.** Normally `(persona_id, seed)` across any `crowd_id`. For the A/A re-run (fresh seeds) it is
-   `persona_id` alone. A session with no persona id is keyed `seed-<seed>`.
-4. **Zero discordant pairs.** For an invariance edit the verdict is the classification followed by "pipeline check:
-   all sessions identical", and criterion 4 counts it as a pass, read literally (A4). For the A/A check zero
-   discordant pairs gives p = 1 and passes, labelled the same way. For a defect it simply fails ("no significant
-   fall").
-5. **Step-cap warning** fires only when the share is strictly above 20%. `warning_explained` is a human input to
-   `go_no_go`; the scorer never sets it.
-6. **Steps to the first step** = `first_step_at + 1` (counts from 1); the logs count steps from 0.
-7. **Price-related action** = a session step whose target text matches the regular expression
-   `price|\$|\bcost|shipping|discount|\bsale\b|compare|\bdeal|\bfree\b` (case-insensitive). The share of sessions with at
-   least one such step is the metric. The top and bottom thirds are by `persona.price_sensitivity`.
-8. **Intervals.** Test 2's paired-bootstrap intervals (percentile, 10,000 resamples, seed 0) are **not coverage-checked
-   by simulation**, and every one is printed with that label. A3's coverage finding (about 91%) was for BCa intervals
-   over 44 users in Test 1, a different procedure.
-9. **Holm** for the defect family is `stats.holm` over the one-sided p-values (step-down, `p <= alpha / (m - rank)`).
-   An unusable or empty edit enters with p = 1.
-10. **Pass/fail precedence, TOST statistic, the two-sided p convention and the sample-size formulas** are the choices
-    listed in `docs/stats.md`; A3 records them.
+1. **Error sessions.** A pair is dropped if either side ended in `error`. Dropped pairs and error counts are always
+   reported, under every comparison line of the report. (The old `errors="as_failure"` option is gone.) **A4 cutoff:**
+   if MORE than 5% of the sessions on either side ended in error, the comparison is **unusable**: its verdict says
+   so, it cannot pass, and it is never interpreted. The share is measured over the sessions whose key is on both sides,
+   per side, before errors are excluded. Exactly 5% is still usable. An unusable invariance edit is classified
+   `unusable` and blocks go criterion 4 until it is re-run (our reading; A4 says "unusable, re-run").
+2. **Unpaired personas** are listed and counted, never scored and never silently dropped.
+3. **Duplicates are errors.** If two selected sessions on one side share a pairing key (a retry, a pooled crowd), the
+   scorer raises `DuplicateSessions`. It never picks one by file order. A session on both sides of a comparison
+   (a selection that pools the baseline with its re-run) raises `ValueError`.
+4. **Pairing key.** `(persona_id, seed)` for shared-seed comparisons; `persona_id` alone for the A/A re-run (fresh
+   seeds). A session with no persona id is keyed `seed-<seed>`.
+5. **Selections are `crowd_id`-scoped.** `score()` takes the baseline crowd and the two re-run crowds by name: A is the
+   baseline crowd's version-A sessions, an edit's B is the baseline crowd's version-B sessions for that edit (that is
+   what `compare_edit` writes), and each 4a re-run is its own crowd. `aa_null_symmetry`, `determinism_rate` and
+   `compare` take no default selectors; `defect_test`, `invariance_test` and `compare` take no default edit (no
+   pooling of several edits' B sessions).
+6. **Provenance is derived.** The model and prompt commit come from the records, not from the caller. A comparison
+   whose sessions used more than one of either raises `MixedProvenance`. The report prints both.
+7. **Required pairs, incomplete, underpowered.** Each edit's required pairs is its pilot's target (`SampleSize.n`), or
+   the pilot size (100) if none is given. An edit with fewer pairs RUN (errored pairs included) is **incomplete**:
+   never a pass, never a fail, listed with "n of required". If the pair cap bound the sample size, a defect that
+   did not pass reads "underpowered", and an inconclusive invariance edit reads "underpowered". A family is scored only
+   when all three of its edits have sessions; missing edits are listed under "Not run".
+8. **Zero discordant pairs.** Wording: "zero discordant pairs on the first-step outcome". For an invariance edit with
+   at least the required pairs, it counts as a **pass** (A4), labelled a pipeline check. With fewer pairs the edit is
+   incomplete ("zero discordant pairs so far"). For the A/A check it passes with p = 1, labelled the same way. For a
+   defect it simply fails ("no significant fall").
+9. **Step-cap warning** fires only when the share is strictly above 20%. Criterion 5 fails when there are no sessions.
+   `warning_explained` is the human's input; the scorer never sets it.
+10. **Steps to the first step** = `first_step_at + 1` (counts from 1; the logs count from 0).
+11. **Price-related action** = a step whose target text matches `price|\$|\bcost|shipping|discount|\bsale\b|compare|\bdeal|\bfree\b`
+    (case-insensitive); the metric is the share of sessions with at least one. Thirds are by `persona.price_sensitivity`.
+12. **Endings outside the known four** (`leave`, `step_cap`, `checkout`, `error`) are counted as `other`, never dropped.
+13. **Intervals.** Test 2's paired-bootstrap intervals (percentile, 10,000 resamples, seed 0) are **not coverage-checked
+    by simulation**; each is printed with that label.
+14. **Holm.** The defect family and the invariance fail test use `stats.holm` at 0.05. Each result shows the level it
+    was tested at; a hypothesis behind an earlier non-rejection is "not tested" (no level shown). An unusable or
+    incomplete edit enters Holm with p = 1 and cannot pass.
+15. TOST statistic, fail-beats-pass precedence, the two-sided p convention and the sample-size formulas: `docs/stats.md`
+    and A3.
 
 ## Definitions
 
 ### The binary outcomes (`outcome_value`)
-One 0/1 per session, from `record["outcome"]`:
-`first_step` and `add_to_cart` are the logged booleans; `reached_checkout` likewise; `leave`, `step_cap`, `checkout`,
-`error` are 1 when `outcome.end` equals that word. The **primary outcome** is `first_step`; the secondary ones in a
-comparison are `add_to_cart`, `leave`, `reached_checkout`, `step_cap`.
+One 0/1 per session from `record["outcome"]`: `first_step`, `add_to_cart`, `reached_checkout` are the logged booleans;
+`leave`, `step_cap`, `checkout`, `error` are 1 when `outcome.end` equals that word. The **primary outcome** is
+`first_step`; the secondary ones in a comparison are `add_to_cart`, `leave`, `reached_checkout`, `step_cap`.
 
 ### Funnel (`funnel`)
-One row per page version (label `A`, `B`, or `B:<edit>`), over **all** sessions, errors included: sessions; first-step
-rate with a 95% Wilson interval (nominal); add-to-cart, checkout and leave rates; ending counts; median steps to the
-first step (over sessions that reached it); mean steps per session (`len(steps)`); error share; and, for sessions that
-ended in `leave`, the count by `outcome.section` (`(none)` when unset).
+One row per page version (`A`, `B`, or `B:<edit>`), over **all** sessions, errors included. The report says that these
+rates differ from the comparisons' rates: a comparison counts only matched pairs, with error pairs dropped, and an
+edit's B column covers only the personas run for it.
 
-### Pairs (`pairs`)
-A selector is a version string (`"A"`), a dict of field values, or a function. Given an `edit`, B is narrowed to that
-edit and A may carry no edit or the same one. `exposed_only=True` keeps pairs whose B session has a
-`first_exposure_step` (a secondary breakdown only; never a verdict). The result lists the pairs and everything not
-paired: unpaired keys on each side, error pairs excluded, error counts, duplicates, the error rule, the matched count
-and per-side matched errors for the 5% cutoff.
-
-### An effect (`effect`)
-For a list of `(a, b)` pairs: rates `a` and `b`; **difference = (n01 - n10) / n** (B minus A); the 95% paired-bootstrap
-percentile interval; `n01` (B only), `n10` (A only); discordance = `(n01 + n10) / n`; exact McNemar p-values, two-sided
-(`min(1, 2 x smaller tail)`), B lower (`less`) and B higher (`greater`). No discordant pairs: p = 1.
-
-### A comparison (`compare`)
-The primary effect, the four secondary effects, steps to the first step (median per side, and the mean paired
-difference among pairs where both sides reached it), pairing counts, the exposure breakdown (share of B sessions with a
-first exposure) and the exposed-only effect. Notes name error and unpaired counts.
+### Pairs (`pairs`) and an effect (`effect`)
+`pairs` selects, checks (shared sessions, duplicates, provenance), pairs and drops error pairs, and reports what it did
+not pair (`PairSet.counts()`). An effect is the rates, **difference = (n01 - n10) / n** (B minus A), the 95%
+paired-bootstrap percentile interval, `n01` (B only), `n10` (A only), discordance `(n01 + n10) / n`, and exact McNemar
+p-values (two-sided `min(1, 2 x smaller tail)`, B lower, B higher). No discordant pairs: p = 1.
+`exposed_only` is a clearly secondary breakdown (pairs whose B session was exposed); it never decides a verdict.
 
 ### 4a (`aa_null_symmetry`, `determinism_rate`)
-- **Null symmetry:** pairs the unedited re-run with the baseline (`match="persona"` by default: fresh seeds), takes the
-  two-sided exact binomial p on the A-only / B-only split (`stats.null_symmetry_test`). **Pass iff n > 0, p >= 0.05 and
-  the comparison is usable.** Reports the difference, its interval and the discordance.
-- **Determinism:** same page, same seed (`match="persona_seed"`). Reports the share of pairs whose first-step outcome
-  differs, and the share whose whole action sequence (type and target at every step) differs. No pass or fail in the
-  pre-registration, so none here.
+- **Null symmetry:** re-run vs baseline on persona alone; two-sided exact binomial on the A-only / B-only split. Pass iff
+  n > 0, p >= 0.05 and the comparison is usable.
+- **Determinism:** same page, same seed. Share of pairs whose first-step outcome differs, and share whose whole action
+  sequence differs. No pass or fail in the pre-registration, so none here.
 
 ### Sample size from the pilot (`pilot_sample_size`)
-Uses **only** the direction-blind discordance of the 100 pilot pairs. Defect: pairs for 80% power at a 10-point
-difference, one-sided exact McNemar at alpha 0.05/3 (Connor's normal approximation), inflated by 10% (A3), clamped to
-100..250. Invariance: pairs for 80% power of TOST at a true difference of 0, margin 5 points, alpha 0.05 (Chow-Shao-Wang),
-inflated by 10%, clamped to 100..300. `underpowered` means the inflated formula count was above the cap.
+Uses only the direction-blind discordance of the 100 pilot pairs. Defect: 80% power at a 10-point difference,
+one-sided exact McNemar at alpha 0.05/3, inflated by 10%, clamped to 100..250. Invariance: 80% power of TOST at a true
+difference of 0, margin 5 points, inflated by 10%, clamped to 100..300. `underpowered`: the inflated count exceeded the cap.
 
 ### 4b (`mechanical_check`, `defect_test`, `defect_family`)
-One-sided exact McNemar, expected direction B lower, on `first_step`. The mechanical check is tested alone at alpha
-0.05. The three behavioural defects are one Holm family at alpha 0.05; `passed` is Holm's step-down decision and
-`threshold` is the level at that edit's rank. A rate that moved the wrong way (higher, one-sided p <= 0.05) is called
-out in the verdict.
+One-sided exact McNemar, B lower, on `first_step`. The mechanical check is tested alone at 0.05 (a fixed 100 pairs).
+The three behavioural defects are one Holm family at 0.05. A rate that moved the wrong way is called out.
 
-### 4c (`invariance_family`)
-Per edit, with the family Holm over the two-sided exact McNemar p-values: **fail** if significant after Holm; else
-**pass** if TOST (two one-sided z-tests on the mean of the paired differences, margin +/-5 points, alpha 0.05) declares
-equivalence; else **inconclusive**. Fail wins over pass. `underpowered` is set when the edit ran fewer pairs than its
-pilot-required count.
+### 4c (`invariance_family`, `invariance_test`)
+Per edit, Holm over the two-sided exact McNemar p-values: **fail** if significant after Holm; else **pass** if TOST
+(+/-5 points, alpha 0.05) declares equivalence; else **inconclusive**. `invariance_test` on one edit is not
+Holm-adjusted, and its verdict says so.
 
 ### 4d (`ending_mix`, `persona_coherence`)
-- **Endings:** count and share of each of `leave`, `step_cap`, `checkout`, `error` with Wilson intervals, on a chosen
-  version (the baseline). The warning is raised when the `step_cap` share is above 0.20.
-- **Coherence:** sessions with a `price_sensitivity` are sorted by it (ties by persona id, then seed); the bottom and
-  top `floor(n / 3)` are compared on leave rate and on the share with a price-related step. Differences are top minus
-  bottom with an unpaired percentile bootstrap (2,000 resamples). Price sensitivity partly follows income in the
-  sampler, so the thirds are partly income thirds (printed with every table). Descriptive only.
+- **Endings:** count and share of `leave`, `step_cap`, `checkout`, `error`, `other`, with Wilson intervals, on the
+  baseline. The warning is raised above 20% `step_cap`.
+- **Coherence:** sessions with a `price_sensitivity`, sorted by it (ties by persona id, then seed); the bottom and top
+  `floor(n / 3)` compared on leave rate and on the share with a price-related step; top minus bottom, unpaired
+  percentile bootstrap (2,000 resamples). The thirds are partly income thirds (printed with every table). Descriptive.
 
 ### Go criteria (`go_no_go`)
-Five criteria, evaluated literally; a missing result fails its criterion as "not run":
-1. 4a null symmetry passes.
-2. The mechanical check passes.
-3. At least 2 of the 3 behavioural defects pass, and `hide-price` is one of them.
-4. At least 2 of the 3 invariance edits pass and none fails. Inconclusive counts against it; an unusable edit blocks
-   it; a pipeline-check pass counts as a pass.
-5. The step-cap warning is not raised, or `warning_explained=True` was passed by the human.
+1. 4a null symmetry passes. 2. The mechanical check passes. 3. At least 2 of the 3 behavioural defects pass, and
+`hide-price` is one. 4. At least 2 of the 3 invariance edits pass and none fails; inconclusive counts against it;
+an unusable or incomplete edit blocks it; a zero-discordance pass counts. 5. The step-cap warning is not raised (or
+`warning_explained`), and there are sessions. A missing result fails its criterion as "not run".
 
 ### Report (`score`, `render_markdown`)
-`score` runs everything the records support (a family needs all of its edits present). `render_markdown` always prints
-the label **"mock store, simulated shoppers, no human data"**, the commit and the model, labels every interval, and
-prints missing numbers as `n/a`.
+`score(records, baseline_crowd=..., aa_crowd=..., determinism_crowd=..., sample_sizes=...)` runs everything the records
+support. `render_markdown` prints the label **"mock store, simulated shoppers, no human data"**, the commit, the model
+and prompt commit read from the records, a pairing line under every 4a/4b/4c line, the "Not run" list, the sample
+sizes (with UNDERPOWERED), and labels every interval. Missing numbers print as `n/a`.
