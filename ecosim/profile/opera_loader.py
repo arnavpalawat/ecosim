@@ -39,6 +39,7 @@ SPLIT_SEED = 20261222  # docs/PREREGISTRATION.md section 3 and amendment A1
 N_TUNING = 10
 EXPECTED_USERS = 54
 RAW_SUBDIR = Path("raw") / "OPeRA_full"
+LICENCE = "OPeRA (NEU-HAI/OPeRA): CC BY 4.0; research purposes only; not for training shipped models"
 
 
 def default_data_dir() -> Path:
@@ -109,7 +110,7 @@ class OperaData:
                 if i == len(ids) or ids[i] != ids[start]:
                     sessions.setdefault(ids[start], []).append([rel, start, i - start])
                     start = i
-        return {"fingerprint": self._fingerprint(), "shards": shards, "sessions": sessions}
+        return {"licence": LICENCE, "fingerprint": self._fingerprint(), "shards": shards, "sessions": sessions}
 
     def index(self) -> dict:
         if self._index is not None:
@@ -117,7 +118,7 @@ class OperaData:
         cache = self.dir / "cache" / "index.json"
         try:
             idx = json.loads(cache.read_text())
-            if idx.get("fingerprint") == self._fingerprint():
+            if idx.get("fingerprint") == self._fingerprint() and idx.get("licence") == LICENCE:
                 self._index = idx
                 return idx
         except (OSError, ValueError):
@@ -166,14 +167,18 @@ class OperaData:
             raise AssertionError("split must be 10 tuning / 44 test")
         body = {"seed": seed, "tuning": tuning, "test": test}
         digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-        result = {**body, "n_users": len(ids), "hash": digest}
+        result = {**body, "n_users": len(ids), "hash": digest}  # the hash covers the user lists only
+        labelled = {**result, "licence": LICENCE}
         path = self.dir / "split.json"
         if path.exists():
-            if json.loads(path.read_text()) != result:
+            stored = json.loads(path.read_text())
+            if {k: v for k, v in stored.items() if k != "licence"} != result:
                 raise AssertionError(f"{path} differs from the pre-registered procedure; refusing to continue")
+            if stored.get("licence") != LICENCE:
+                path.write_text(json.dumps(labelled, indent=1))
         else:
-            path.write_text(json.dumps(result, indent=1))
-        return result
+            path.write_text(json.dumps(labelled, indent=1))
+        return labelled
 
 
 def _parse_survey(raw: str | None) -> dict | None:

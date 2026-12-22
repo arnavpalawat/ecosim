@@ -116,6 +116,23 @@ def test_split_procedure_deterministic(synth):
     assert json.loads((synth / "split.json").read_text()) == a
 
 
+def test_split_and_index_carry_licence_without_changing_hash(synth):
+    import hashlib
+    a = L.split(expect_users=3, n_tuning=1)
+    body = {k: a[k] for k in ("seed", "tuning", "test")}
+    assert a["hash"] == hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    assert a["licence"] == L.LICENCE and "CC BY 4.0" in a["licence"]
+    stored = json.loads((synth / "split.json").read_text())
+    assert stored["licence"] == L.LICENCE
+    # an older unlabelled file is accepted (same hash) and relabelled
+    del stored["licence"]
+    (synth / "split.json").write_text(json.dumps(stored))
+    assert L.split(expect_users=3, n_tuning=1)["hash"] == a["hash"]
+    assert json.loads((synth / "split.json").read_text())["licence"] == L.LICENCE
+    L.steps("s1")
+    assert json.loads((synth / "cache" / "index.json").read_text())["licence"] == L.LICENCE
+
+
 def test_split_fails_loudly(synth):
     with pytest.raises(AssertionError):
         L.split()  # synthetic data has 3 users, not 54
