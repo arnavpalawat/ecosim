@@ -17,6 +17,7 @@
   const X = window.ECOSIM;
   if (!X) return;
   const { S, esc, tagOf, jit, vOf, reduced } = X;
+  const secLabel = X.secLabel ?? ((n) => n);
   const $ = (id) => document.getElementById(id);
 
   const DEFAULT_W = 1280;
@@ -75,9 +76,9 @@
       case "pricing": body = `<div class="sx-price">${head}${all}</div>`; break;
       case "reviews": body = `${head}<div class="sx-rev">${all}</div>`; break;
       case "faq": body = `${head}<div class="sx-faq">${all}</div>`; break;
-      default: body = head + all;
+      default: body = (head || (s.label ? `<h2 class="se-h">${esc(s.label)}</h2>` : "")) + all;
     }
-    return `<section class="sx sx-${esc(s.name)}" data-sec="${esc(s.name)}" style="height:${+s.height || 300}px">${s.name === "hero" ? NAV : ""}<span class="sec-tag">${esc(s.name)}</span><div class="sx-in">${body}</div></section>`;
+    return `<section class="sx sx-${esc(s.name)}" data-sec="${esc(s.name)}" style="height:${+s.height || 300}px">${s.name === "hero" ? NAV : ""}<span class="sec-tag">${esc(s.label ?? s.name)}</span><div class="sx-in">${body}</div></section>`;
   }
 
   function sectionsFor(v) {
@@ -87,6 +88,18 @@
     const first = new Map();
     for (const r of S.sessions) if (vOf(r) === v) r.steps.forEach((s, i) => { if (!first.has(s.section) || first.get(s.section) > i) first.set(s.section, i); });
     return [...first.entries()].sort((a, b) => a[1] - b[1]).map(([name], i) => ({ name, y: i * 300, height: 300, elements: [] }));
+  }
+
+  // Placed mode: when the layout carries real element boxes (adapted 1.3 pages), draw every section and element
+  // at its true position, so the wireframe matches where the shoppers' dots go.
+  function placedHTML(secs, PW) {
+    const out = [];
+    for (const s of secs) out.push(`<div class="sx-p" data-sec="${esc(s.name)}" style="left:${+s.x || 0}px;top:${+s.y || 0}px;width:${+s.width || PW}px;height:${+s.height || 0}px"><span class="sec-tag">${esc(s.label ?? s.name)}</span></div>`);
+    for (const s of secs) for (const e of s.elements ?? []) {
+      const b = normBox(e.box); if (!b) continue;
+      out.push(`<div class="el-p" style="left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px">${elHTML(e)}</div>`);
+    }
+    return out.join("");
   }
 
   function normBox(b) {
@@ -187,7 +200,9 @@
       world.append(img);
     } else {
       const store = document.createElement("div"); store.className = "store"; store.style.width = PW + "px";
-      store.innerHTML = secs.map(sectionHTML).join("");
+      const placed = secs.some((s) => (s.elements ?? []).some((e) => normBox(e.box)));
+      if (placed) { store.classList.add("placed"); store.style.height = H + "px"; store.innerHTML = placedHTML(secs, PW); }
+      else store.innerHTML = secs.map(sectionHTML).join("");
       world.append(store); L.store = store; L.cartEl = store.querySelector(".cartn");
     }
     const cv = document.createElement("canvas"); cv.className = "rp-canvas";
@@ -399,7 +414,7 @@
       const delta = prev ? res.cart - prev.cart : null;
       html = `<div class="big"><b>${esc(v)}</b> ${res.cart} of ${res.n} in cart</div>` +
         (delta != null ? `<p>${delta >= 0 ? "+" : ""}${delta} vs ${esc(S.versions[gi - 1])}</p>` : `<p>baseline</p>`) +
-        (res.top ? `<p>most left at ${esc(res.top[0])} (${res.top[1]})</p>` : "");
+        (res.top ? `<p>most left at ${esc(secLabel(res.top[0], L.v))} (${res.top[1]})</p>` : "");
     } else {
       const all = S.versions.map((x) => [x, results(x)]);
       const best = Math.max(...all.map(([, r]) => r.cart));
@@ -481,7 +496,7 @@
     }
     if (!best) { t.classList.remove("on"); return; }
     const i = Math.max(0, Math.min(best.n, Math.floor(R.tau))); const s = best.r.steps[i];
-    const status = best.st === "alive" ? `step ${i}, ${s.section}, ${s.state?.stage ?? ""}`
+    const status = best.st === "alive" ? `step ${i}, ${secLabel(s.section, best.r.page_version)}, ${s.state?.stage ?? ""}`
       : best.st === "left" ? `left at ${best.o.section}, step ${best.o.step}`
       : best.st === "cart" ? `cart at step ${best.o.step}` : "hit the step cap";
     const said = best.st === "alive" ? s.state?.intention : best.r.steps[best.n]?.state?.intention;

@@ -282,6 +282,12 @@ svg.flow { display: block; font-family: var(--sans); }
 .store { width: 1280px; background: #ffffff; color: #2a211c; font-family: var(--sans); position: relative; }
 .store .sx { position: relative; overflow: hidden; border-bottom: 1px solid #eee4da; background: #ffffff; }
 .store .sx:nth-child(even) { background: #f8f4ef; }
+/* Placed mode: a real page's layout (boxes from the 1.3 reader) drawn as a wireframe at true positions. */
+.store.placed .sx-p { position: absolute; border: 1px solid #e6ddd3; box-sizing: border-box; }
+.store.placed .sx-p .sec-tag { top: 6px; bottom: auto; }
+.store.placed .el-p { position: absolute; display: flex; align-items: center; overflow: hidden; font-size: 13px; }
+.store.placed .el-p > * { margin: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.store.placed .el-p .se-btn, .store.placed .el-p .se-sel { width: 100%; height: 100%; box-sizing: border-box; padding: 0 10px; font-size: 13px; display: flex; align-items: center; border-radius: 6px; }
 .store .sx-hero { background: #f2e7dc; }
 .store .sx-in { max-width: 1080px; margin: 0 auto; padding: 44px 40px 0; }
 .store .sx-hero .sx-in { padding-top: 116px; }
@@ -514,7 +520,7 @@ function renderSummary() {
   const rankSec = (n) => pageOrder.get(n) ?? 1e3 + (firstSeen.get(n) ?? 1e3);
   const leaveOrder = [...secs.entries()].sort((a, b) => rankSec(a[0]) - rankSec(b[0]));
   const leaves = leaveOrder.length ? `<div class="leaves" style="grid-template-columns:auto repeat(${vs.length},1fr)"><span></span>${vs.map((v) => `<span class="h">${esc(v)}</span>`).join("")}` +
-    leaveOrder.map(([s, m]) => `<span>${esc(s)}</span>` + vs.map((v) =>
+    leaveOrder.map(([s, m]) => `<span>${esc(secLabel(s))}</span>` + vs.map((v) =>
       `<div class="lv"><div class="mini" style="width:${((m[v] ?? 0) / maxLeave) * 70}%"></div><span>${m[v] ?? 0}</span></div>`).join("")).join("") + `</div>` : "";
 
   let pairCell = "";
@@ -574,7 +580,7 @@ function laneHTML(r, pid, v, showVer) {
   return `<div class="lane${sel ? " sel" : ""}" role="button" tabindex="0" data-pid="${esc(pid)}" data-v="${esc(v)}" aria-label="${esc(pid)} page ${esc(v)}, ${meta.label} at step ${o.step}">
     <div class="who">${showVer ? `<span class="ver">${esc(v)}</span>` : ""}<b>${esc(pid)}</b> <span class="tag">${esc(tagOf(p))}</span></div>
     ${cells.join("")}
-    <div class="end ${esc(o.type)}">${o.type === "leave" ? "left " + esc(o.section ?? "?") : esc(meta.label)}</div></div>`;
+    <div class="end ${esc(o.type)}">${o.type === "leave" ? "left " + esc(secLabel(o.section, v)) : esc(meta.label)}</div></div>`;
 }
 
 function renderLanes() {
@@ -669,13 +675,13 @@ function renderDetail() {
     .map(([k, x]) => `<span>${esc(k)}</span><span class="t"><i style="width:${x * 100}%"></i></span><span class="n">${x.toFixed(2)}</span>`).join("");
   const facts = [["age", p.age_band], ["income", p.income_band], ["region", p.region], ["shops", p.shopping_frequency], ["budget", p.budget != null ? "$" + p.budget : "none"], ["seed", r.seed]]
     .map(([k, x]) => `<div><dt>${k}</dt><dd>${esc(x ?? "n/a")}</dd></div>`).join("");
-  const outText = o.type === "leave" ? `Left at step ${o.step} in <b>${esc(o.section)}</b>`
+  const outText = o.type === "leave" ? `Left at step ${o.step} in <b>${esc(secLabel(o.section, v))}</b>`
     : o.type === "step_cap" ? `Hit the step cap at step ${o.step}`
-    : `${meta.label[0].toUpperCase() + meta.label.slice(1)} at step ${o.step} in <b>${esc(o.section)}</b>`;
+    : `${meta.label[0].toUpperCase() + meta.label.slice(1)} at step ${o.step} in <b>${esc(secLabel(o.section, v))}</b>`;
   let other = "";
   if (twin.length === 2) {
     const ov = twin.find((x) => x !== v); const oo = by[ov].outcome;
-    other = `<div class="muted">On ${esc(ov)}: ${esc(OUT[oo.type]?.label ?? oo.type)}${oo.type === "leave" ? " at " + esc(oo.section) : ""}, step ${oo.step}</div>`;
+    other = `<div class="muted">On ${esc(ov)}: ${esc(OUT[oo.type]?.label ?? oo.type)}${oo.type === "leave" ? " at " + esc(secLabel(oo.section, ov)) : ""}, step ${oo.step}</div>`;
   }
   const expo = r.first_exposure_step;
   const fork = isB ? (expo != null
@@ -692,7 +698,7 @@ function renderDetail() {
     const useTxt = [tok ? (tok >= 1000 ? (tok / 1000).toFixed(1) + "k" : tok) + " tok" : "", s.latency_ms != null ? (s.latency_ms / 1000).toFixed(1) + " s" : ""].filter(Boolean).join(" \u00b7 ");
     const useTip = `${u.prompt_tokens ?? "?"} in (${u.cached_tokens ?? 0} cached), ${u.completion_tokens ?? "?"} out, ${s.latency_ms ?? "?"} ms${s.obs_hash ? ", " + s.obs_hash : ""}`;
     return `<article class="step${S.step === i ? " on" : ""}${reused ? " reused" : ""}" id="st-${i}">
-      <div class="shead"><span class="n">${i}</span><span>${esc(s.section ?? "")}</span><span class="stg"><i class="sw s-${esc(st.stage)}"></i>${esc(st.stage ?? "?")}</span>
+      <div class="shead"><span class="n">${i}</span><span>${esc(secLabel(s.section, v))}</span><span class="stg"><i class="sw s-${esc(st.stage)}"></i>${esc(st.stage ?? "?")}</span>
         ${isB && expo === i ? `<span class="edit">edit seen</span>` : ""}${reused ? `<span class="k">reused</span>` : ""}</div>
       ${st.intention ? `<p class="intent">“${esc(st.intention)}”</p>` : ""}
       <p class="act">${actionText(s.action)}</p>
@@ -818,7 +824,7 @@ function flowSVG(v) {
     const b = band.get(s.name);
     if (i % 2) parts.push(`<rect x="${FX0 - PV.dx / 2}" y="${b.y}" width="${S.cap * PV.dx}" height="${b.h}" class="band"/>`);
     if (i) parts.push(`<line x1="1" x2="${PV.pageW}" y1="${b.y}" y2="${b.y}" class="w-div"/>`);
-    parts.push(`<text x="10" y="${b.y + 12}" class="w-sec">${esc(s.name)}</text>`);
+    parts.push(`<text x="10" y="${b.y + 12}" class="w-sec">${esc(s.label ?? s.name)}</text>`);
     parts.push(`<text x="${PV.pageW - 8}" y="${b.y + 12}" class="st-here" data-sec="${esc(s.name)}"></text>`);
     parts.push(wireEls(s, 12, b.y + 16, b.y + b.h - 2, elPos));
     const st = stat.get(s.name);
@@ -855,7 +861,7 @@ function flowSVG(v) {
     const hasX = isB && expo != null && expo <= n;
     const xm = hasX ? `<g class="mk-x"><circle cx="${P[expo][0]}" cy="${P[expo][1]}" r="3" class="mk-expo"/></g>` : "";
     const sel = S.sel?.pid === pid;
-    let g = `<g class="person o-${esc(o.type)}${sel ? " sel" : ""}" data-pid="${esc(pid)}" data-v="${esc(v)}" data-i="${idx}"><title>${esc(pid)}, ${esc(tagOf(r.persona))}, ${esc(OUT[o.type]?.label ?? o.type)}${o.type === "leave" ? " at " + esc(o.section) : ""}</title><path d="${d}" class="hit"/><path d="${d}" class="ln"/><g class="mk-end">${end}</g>${xm}`;
+    let g = `<g class="person o-${esc(o.type)}${sel ? " sel" : ""}" data-pid="${esc(pid)}" data-v="${esc(v)}" data-i="${idx}"><title>${esc(pid)}, ${esc(tagOf(r.persona))}, ${esc(OUT[o.type]?.label ?? o.type)}${o.type === "leave" ? " at " + esc(secLabel(o.section, v)) : ""}</title><path d="${d}" class="hit"/><path d="${d}" class="ln"/><g class="mk-end">${end}</g>${xm}`;
     if (sel) {
       // The followed person: numbered steps, and a dotted line to each element they acted on.
       const on = (i) => (S.step === i && S.sel?.v === v ? " on" : "");
@@ -1017,7 +1023,17 @@ fetch("pages.json").then((r) => (r.ok ? r.json() : null)).then((o) => o && inges
 fetch("sessions.jsonl").then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); })
   .then((t) => ingest(t, "sessions.jsonl"))
   .catch(() => { $("src").textContent = "no data"; showError("Could not load sessions.jsonl. Use Open files."); });
-window.ECOSIM = { S, esc, tagOf, OUT, jit, vOf, reduced };
+// A section's readable name: its label (the 1.3 heading) from pages.json, else its name.
+function secLabel(name, v) {
+  if (name == null) return "?";
+  const pages = S.pages?.pages ?? {};
+  for (const k of v != null ? [v, ...Object.keys(pages)] : Object.keys(pages)) {
+    const s = pages[k]?.sections?.find((x) => x.name === name);
+    if (s?.label) return s.label;
+  }
+  return name;
+}
+window.ECOSIM = { S, esc, tagOf, OUT, jit, vOf, reduced, secLabel };
 })();
 </script>
 <script src="replay.js"></script>
