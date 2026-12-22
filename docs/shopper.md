@@ -56,7 +56,9 @@ Order matters: vLLM reuses the longest shared **prefix**, and many shoppers look
 4a. **What has been looked at** (added 2026-12-22, `SeenTracker`, passed as `build_messages(..., seen=)`): between
    "So far" and "Previous state", three lines, each omitted when empty: `On this page you have already looked at: <heading>; ...`,
    `Not yet looked at: <headed sections of this page never in view>`, `Pages visited: <title>; ...; this page.` A section
-   partly in view counts as looked at; memory is per page URL and survives revisits. **Static mode (OPeRA replay)
+   partly in view counts as looked at; memory is per page URL and survives revisits. When nothing is left, the second
+   line reads `You have looked at every section of this page.` When the last 3 or more actions were all `scroll_to` or
+   `read`, a line follows it: `Your last <n> actions only moved around this page or re-read it; nothing else has happened.` **Static mode (OPeRA replay)
    and `seen=None` render nothing** (no viewport, so nothing is known). The block is after the page message, so
    `messages[:2]` is unchanged.
 5. **Previous state**: the previous `MentalState` as compact JSON, or `(none: just arrived)` on the first step.
@@ -78,11 +80,13 @@ It must say, in plain words:
 - Use only what's shown in the page text. Don't assume prices, features, stock or policies that aren't shown.
 - You can only act on listed elements. To see a section marked `[below]` or `[above]`, use `scroll_to` with the id in
   square brackets on its `---` line.
+- What is on screen (sections marked `[in view]`) has already been read: reading it isn't a step left to do; record
+  what was found as beliefs and plan what comes after. Don't repeat an action that changed nothing.
 - Don't scroll back to a section already looked at unless something in it is needed; once the person has seen what they
   would want to see, make the decision they would make (choose options and add to cart, look elsewhere, or leave).
   Nothing pushes toward buying or leaving.
-- Update the state every turn: new beliefs with evidence, answered doubts dropped, a new intention; don't repeat an
-  intention already carried out.
+- Update the state every turn: new beliefs with evidence, answered doubts dropped, a new intention (what they do
+  next, having read what is on screen); don't repeat an intention already carried out.
 - Never enter personal or payment details.
 - Return only the JSON.
 
@@ -130,5 +134,8 @@ out, never guessed.
   unchanged intention (`results/2.5-smoke.md`). Part 1 (decision 0018) put section ids in the page text; this part adds
   `SeenTracker` (§3 item 4a) and the three system-text rules in §4. The policy keeps one tracker per session and, on a
   fork, `find_fork` fills it while replaying the prefix (`resume_from["seen"]`).
+- **2026-12-22 (dev run 1, `results/dev/shopper-memory.md`):** 19 of 20 shoppers still hit the step cap: the intention
+  was a plan to read something already on screen, repeated turn after turn. The system text now says what is on screen
+  has been read, and the seen block gains the two code-built lines in §3 item 4a.
 
 Out of scope for 2.3: calling the model, retries, the session loop (2.5), log format (2.4), OPeRA history mapping (5.2).

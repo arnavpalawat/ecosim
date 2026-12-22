@@ -779,3 +779,46 @@ def test_system_text_names_where_the_scroll_id_is():
     t = system_text(build())
     assert "square brackets" in t and "scroll_to" in t and "already looked at" in t
     assert "Update the state every turn" in t
+
+
+# --------------------------------------------------------------------------- on-screen-is-read rule and the stalled line
+
+
+def test_system_text_says_what_is_on_screen_is_already_read():
+    t = system_text(build())
+    assert "What is on screen (sections marked [in view]) has already been read" in t
+    assert "don't repeat an action that changed nothing" in t and "having read what is on screen" in t
+
+
+def _stall_history(types, navigated_last=False):
+    items = [hist_item(Action("click", target="e-00000001"), "link", "Print")]
+    for i, t in enumerate(types):
+        a = Action("read") if t == "read" else Action("scroll_to", target=f"s-{i:08d}")
+        items.append(hist_item(a, "section" if t != "read" else None, "Details" if t != "read" else None))
+    return items
+
+
+def test_seen_block_says_every_section_was_looked_at():
+    tr = SeenTracker()
+    o = lobs("/a", "Home", [("s-1", "Hero", True), ("s-2", "Shop", True)])
+    tr.observe(o)
+    c = bm(obs=o, persona=fixed_persona(), history=numbered_history(1), seen=tr)[2]["content"]
+    assert ("On this page you have already looked at: Hero; Shop.\nYou have looked at every section of this page.\n"
+            "Pages visited: this page.") in c
+
+
+def test_stalled_line_counts_trailing_scrolls_and_reads_only():
+    tr = SeenTracker()
+    o = lobs("/a", "Home", [("s-1", "Hero", True)])
+    tr.observe(o)
+    line = "actions only moved around this page or re-read it; nothing else has happened."
+    two = bm(obs=o, persona=fixed_persona(), history=_stall_history(["scroll_to", "read"]), seen=tr)[2]["content"]
+    assert line not in two
+    four = bm(obs=o, persona=fixed_persona(), history=_stall_history(["scroll_to", "read", "scroll_to", "scroll_to"]),
+              seen=tr)[2]["content"]
+    assert "Your last 4 " + line in four
+    assert four.index("You have looked at every section") < four.index("Your last 4") < four.index("Pages visited")
+    broken = _stall_history(["scroll_to"] * 4) + numbered_history(1) + _stall_history(["scroll_to"])[1:]
+    assert line not in bm(obs=o, persona=fixed_persona(), history=broken, seen=tr)[2]["content"]
+    # no tracker (OPeRA replay, static mode): never rendered
+    assert line not in bm(obs=o, persona=fixed_persona(), history=_stall_history(["scroll_to"] * 5))[2]["content"]
