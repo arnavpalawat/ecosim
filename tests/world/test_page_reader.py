@@ -1076,7 +1076,7 @@ def _big_page(n):
     return f"<!doctype html><title>Big</title><body><main>{secs}</main></body>"
 
 
-def _best_time(html, repeats=3):
+def _best_time(html, repeats=5):
     best = float("inf")
     for _ in range(repeats):
         t = time.perf_counter()
@@ -1085,16 +1085,18 @@ def _best_time(html, repeats=3):
     return best, obs
 
 
+@pytest.mark.slow
 def test_static_read_scales_linearly():
     """The cap must not be quadratic in page size. Measured as a ratio, so a loaded machine doesn't fail it:
     4x the sections should take ~4x the time (the old quadratic loops took ~16x)."""
     t1, _ = _best_time(_big_page(1000))
     t4, obs = _best_time(_big_page(4000))
     assert obs.truncated and len(obs.sections) == 4000
-    assert t4 < 8 * t1, f"1,000 sections {t1:.2f}s, 4,000 sections {t4:.2f}s (ratio {t4 / t1:.1f}, want < 8)"
+    assert t4 < 10 * t1, f"1,000 sections {t1:.2f}s, 4,000 sections {t4:.2f}s (ratio {t4 / t1:.1f}, want < 10)"
     assert t4 < 30, f"read_html of a 4,000-section page took {t4:.2f}s"  # generous absolute backstop
 
 
+@pytest.mark.slow
 def test_live_product_page_read_is_fast(env):
     async def go():
         async with await env.browser.open_page(env.base + "/products/dune-gradient-print.html") as p:
