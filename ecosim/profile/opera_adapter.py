@@ -46,7 +46,7 @@ from typing import Any
 
 from ecosim.world.page_reader import Observation, _StaticTokenizerSel, read_html
 
-CAP_TOKENS = 4000  # pre-registration A1
+CAP_TOKENS = 8000  # pre-registration A3 (was 4,000 under A1); the live simulator keeps the reader's 4,000 default
 _WS = re.compile(r"\s+")
 _ATTRS = ("id", "href", "value", "aria-label")
 _EL_LINE = re.compile(r"^\[(e-[0-9a-f]{8})\]", re.M)

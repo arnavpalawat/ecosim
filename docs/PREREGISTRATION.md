@@ -253,6 +253,43 @@ shopper-step prompt and ~300 output tokens (`results/2.1-smoke.md`):
 that concurrency must be costed at the measured single-call rate. The §0 caps are unchanged; the worst cases now
 project about 25% under them. Already spent: $0.38 of the reserve, on the 2.1 deploy and smoke test.
 
+### A3 (2026-12-22): Test 1 page cap, target matching, and the statistics details. Before any model run.
+
+Based on converting every OPeRA page through the page reader (CPU only; `results/5.3-opera-pages.md`) and on
+simulation checks of the statistics library (`docs/stats.md`). No model output has been seen.
+
+**Page cap for Test 1: 8,000 tokens** (was 4,000 under A1). The human approved this.
+- At 4,000 tokens, 92% of pages were cut, and the cap removed 13% of recorded click targets. 8,000 recovers about
+  46% of those. The live simulator keeps 4,000 (mock-store pages are 200–600 tokens).
+- **Cost check:** about 1,436 steps × 3 runs × ~8,000 prompt tokens comes to roughly $4 at the measured rates, inside
+  the $5 Test 1 allocation. The A1 fallback order still applies if it projects over.
+
+**Exact match is scored on the matchable subset only.**
+- Only 53% of recorded clicks and inputs can be matched to an element. For 29%, OPeRA's simplified HTML doesn't
+  contain the clicked control at all (a limit of the data). The rest are lost to the cap, or are ambiguous or
+  duplicated.
+- So: exact match is reported **only on steps whose target resolves** (or resolves to a set of indistinguishable
+  duplicates, any of which counts). The matchable share is stated next to it, overall and by click type. It is never
+  compared with other papers' figures.
+- **The primary metric is unaffected.** Action types come from OPeRA's own labels, not from matched elements.
+
+**Statistics details, where the text above was silent** (`docs/stats.md` lists all of them):
+- **Equivalence test (4c):** two one-sided z-tests on the mean of the paired differences, with the paired standard
+  error. If an edit is both "equivalent" and "significantly different", it counts as **fail**. With zero discordant
+  pairs (identical sessions), it's reported as a pipeline check, as §4 already says.
+- **Two-sided exact McNemar:** min(1, 2 × the smaller tail).
+- **Sample sizes (4b, 4c):** the formula's pair count is **inflated by 10%**. Simulation showed the exact test reaches
+  75–77% power, not 80%, at the uninflated size. The caps (250 and 300) are unchanged.
+- **Intervals with 44 users under-cover.** A nominal 95% BCa interval covered 90.7% in simulation (44 unequal
+  clusters). So the **decision rules** (§3 rules 1 and 3) use a nominal **97.5%** level. Reported intervals are
+  labelled "95% nominal; about 91% coverage in simulation".
+- **Model comparisons on macro recall** (§3 rules 1, 3 and 5) use a **paired-swap permutation test**: each user's
+  two predictors are swapped at random, and the pooled metric is recomputed (10,000 permutations). Macro recall is
+  pooled across users, so "per-user differences" aren't defined for it.
+- **The merge of rare action types** (< 20 true test steps → `other`) is fixed once, from the full test sample,
+  before any model's predictions are scored.
+
+
 Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
 - before 5.4's test run, add the frozen prompt and settings commit hash.

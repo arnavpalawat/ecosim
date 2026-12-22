@@ -111,14 +111,16 @@ def test_hidden_control_is_never_a_candidate():
 
 
 def test_target_cut_by_the_cap_is_reported_not_returned():
-    links = "".join(f"<li name='n.{i}'><a href='/p/{i}'>Product number {i} with a fairly long title</a></li>" for i in range(400))
+    n = A.CAP_TOKENS // 5  # ~18 tokens per link line, so the page is well over the cap whatever the cap is
+    links = "".join(f"<li name='n.{i}'><a href='/p/{i}'>Product number {i} with a fairly long title</a></li>" for i in range(n))
     html = "<main><section><h2>List</h2><button name='buy'>Buy</button><ul>" + links + "</ul></section></main>"
-    r = row(html, "n.399", "a", "Product number 399 with a fairly long title")
+    last = n - 1
+    r = row(html, f"n.{last}", "a", f"Product number {last} with a fairly long title")
     obs = A.observation(r)
     assert obs.truncated
     assert A.diagnose(r, obs)[0] == "cut" and A.resolve_target(r, obs) is None
     uncapped = read_html(html, url=r["url"], cap_tokens=10**9)
-    assert A.resolve_target(r, uncapped) == el(uncapped, "Product number 399 with a fairly long title")[0].id
+    assert A.resolve_target(r, uncapped) == el(uncapped, f"Product number {last} with a fairly long title")[0].id
     r2 = row(html, "buy", "button", "Buy")
     assert A.resolve_target(r2, A.observation(r2)) == el(obs, "Buy")[0].id
 
