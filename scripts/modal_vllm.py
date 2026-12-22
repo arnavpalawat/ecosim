@@ -7,6 +7,10 @@ prompt-token details on (so ``usage.prompt_tokens_details.cached_tokens`` is rep
 ``response_format`` (vLLM's structured-outputs backend, default ``auto``). Endpoint: ``<url>/v1/chat/completions``.
 Hard guard against runaway cost: ``max_containers=1`` (never more than one GPU), ``min_containers=0``, 120 s scaledown.
 
+Client notes: on macOS python.org builds, set ``SSL_CERT_FILE=/etc/ssl/cert.pem`` (or certifi's path) if HTTPS calls
+fail certificate checks. Crowd and replay runs must keep at least 16 calls in flight (A2), or the cost per step rises
+about 7x (the GPU is billed by wall time; results/2.1-smoke.md).
+
 How the human deploys it (after G2), from the repo root with the venv that has modal==1.7.0:
   1. Set the spend limit FIRST (see below).
   2. ``modal token new`` (once; authenticates the CLI).

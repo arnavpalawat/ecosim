@@ -13,6 +13,12 @@ locally against the schema (type / required / enum / nested properties / items).
 - Invalid JSON or schema-invalid output: one retry (at ``temperature >= 0.3`` so it is not a byte-identical
   repeat), then ``LLMOutputError``.
 - Usage sums every attempt, because every attempt is billed.
+
+Operational notes:
+- On macOS python.org builds there is no CA bundle; if HTTPS calls fail certificate checks, set
+  ``SSL_CERT_FILE=/etc/ssl/cert.pem`` (or the path from ``certifi.where()``).
+- Crowd and replay runs must keep at least 16 calls in flight (A2). Serially the cost per step is about 7x higher
+  (measured $0.00186 at concurrency 1 vs $0.00027 at 16; results/2.1-smoke.md).
 """
 from __future__ import annotations
 
