@@ -49,9 +49,18 @@ Intervals: step-level rates use a session-cluster percentile bootstrap (steps in
 plain Wilson interval would be too narrow); session-level rates (outcomes) use Wilson. Both are "simple" intervals,
 descriptive only.
 
-Spend: calls go through the supplied ``llm`` with ``meter`` and ``allocation`` (default ``"test2"``), so each call
-reserves and settles against the meter. ``BudgetExceeded`` stops new work, keeps what finished, and sets
-``stopped="budget"``. ``cold_start_seconds`` (optional) is charged once, up front, via ``meter.charge_gpu_seconds``.
+Spend: calls go through the supplied ``llm`` with ``meter`` and ``allocation`` (default ``"test2"`` for the library
+functions; the command line has no default and must be told), so each call reserves and settles against the meter.
+``BudgetExceeded`` stops new work, keeps what finished, and sets ``stopped="budget"``.
+
+The budget is enforced on GPU time (``ecosim/infrastructure/spend.py``). ``check(..., gpu_clock=True)``, which is what
+the command line does, holds the meter's GPU clock on the allocation for the whole run, as ``run_crowd`` does: the
+ledger is charged wall seconds x the GPU rate, each call's tokens are recorded as zero-dollar rows, and the report's
+cost is the GPU figure (the token-priced figure is kept beside it as ``token_usd``, for information). Without the
+clock the calls are charged at token prices, which understate the bill; that is for tests and ad-hoc use only.
+``cold_start_seconds`` is GPU time already spent before the run (cold start, warm-up): ``check`` charges it once, up
+front, via ``meter.charge_gpu_seconds``, whichever modes run. GPU time after the run (idle until the server stops) is
+not seen by this module; whoever stops the server charges it. The three windows do not overlap.
 """
 
 from __future__ import annotations
@@ -63,7 +72,7 @@ import math
 import random
 import time
 from collections import Counter, defaultdict
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import dataclass, field
 
 from ecosim.cognition.mental_state import MentalState, StepOutputError
@@ -72,7 +81,7 @@ from ecosim.config.action_config import CLICK, CLICK_OTHER, CLICK_PURCHASE, LEAV
     StaleObservation, metric_type, validate
 from ecosim.evaluation.scorer import wilson
 from ecosim.infrastructure.llm_client import Client, LLMError, LLMOutputError, Usage
-from ecosim.infrastructure.spend import BudgetExceeded, Prices
+from ecosim.infrastructure.spend import ALLOCATIONS, BudgetExceeded, Prices
 from ecosim.profile.profile_sampler import Persona
 
 __all__ = ["choose_sample", "check_steps", "check_outcomes", "agreement_report", "render_markdown", "check",
@@ -150,8 +159,8 @@ class CheckerClient(Client):
         super().__init__(*a, **kw)
         self.extra_body = dict(extra_body or {})
 
-    def _post(self, body: dict):
-        return super()._post({**body, **self.extra_body})
+    def _post(self, body: dict, deadline: float | None = None):
+        return super()._post({**body, **self.extra_body}, deadline)
 
 
 # ----------------------------------------------------------------------------------------------------- results
@@ -165,7 +174,7 @@ class SessionStepCheck:
     excluded: int = 0                             # steps the crowd model itself failed (no action to compare)
     copied_skipped: int = 0                       # replayed, not asked (forked prefix)
     stopped: bool = False                         # the budget ended this session early
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage = field(default_factory=lambda: Usage(attempts=0))  # Usage() alone counts one call
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("session_id", "page_version", "steps", "mismatch", "excluded",
@@ -182,7 +191,7 @@ class StepCheck:
     stopped: str | None = None                    # "budget"
     usd: float = 0.0
     wall_seconds: float = 0.0
-    usage: Usage = field(default_factory=Usage)
+    usage: Usage = field(default_factory=lambda: Usage(attempts=0))  # Usage() alone counts one call
 
 
 @dataclass
@@ -307,8 +316,10 @@ async def _check_session(env: _Env, rec: dict, llm, *, meter, allocation, max_to
                     validate(cact, obs, can_go_back=back)
                     ctype = (await _click_metric(page, env.store, cact)) if cact.type == CLICK \
                         else metric_type(cact, False)
-                except (LLMError, StepOutputError, IllegalAction, StaleObservation):
+                except (LLMError, StepOutputError, IllegalAction, StaleObservation) as e:
                     cact, ctype = None, INVALID
+                    if isinstance(e, LLMError) and getattr(e, "usage", None) is not None:
+                        sc.usage = sc.usage + e.usage   # an invalid reply was still generated and billed
                 sc.steps.append({
                     "step": i, "crowd_type": s["metric_type"], "checker_type": ctype,
                     "type_match": ctype == s["metric_type"],
@@ -502,7 +513,15 @@ def _step_block(sessions: list, seed: int) -> dict:
     flat = [s for g in groups for s in g]
     n = len(flat)
     kap = lambda gs: cohens_kappa([s["crowd_type"] for g in gs for s in g], [s["checker_type"] for g in gs for s in g])
+    by_type: dict = {}   # crowd type -> {"n", "type_match", "exact_match", "checker": {checker type: count}}
+    for s in flat:
+        b = by_type.setdefault(s["crowd_type"], {"n": 0, "type_match": 0, "exact_match": 0, "checker": {}})
+        b["n"] += 1
+        b["type_match"] += bool(s["type_match"])
+        b["exact_match"] += bool(s["exact_match"])
+        b["checker"][s["checker_type"]] = b["checker"].get(s["checker_type"], 0) + 1
     return {
+        "by_crowd_type": dict(sorted(by_type.items())),
         "sessions": len(sessions), "sessions_with_steps": len(groups), "steps": n,
         "type_agreement": {"k": sum(s["type_match"] for s in flat), "n": n, "rate": _rate(groups, "type_match"),
                            "ci95": _boot_ci(groups, lambda gs: _rate(gs, "type_match"), seed=seed)},
@@ -592,6 +611,15 @@ def render_markdown(rep: dict) -> str:
                        f"{_ci(b['exact_agreement']['ci95'])} | {'n/a' if kv is None else f'{kv:.2f}'} | "
                        f"{b['checker_invalid']} | {len(b['replay_mismatches'])} |")
         out.append("")
+        if rep["steps"].get("all", {}).get("by_crowd_type"):
+            out += ["### By the crowd's action type (all versions)", "",
+                    "| Crowd type | Steps | Share | Checker chose the same type | Exact action | Checker's types |",
+                    "|---|---|---|---|---|---|"]
+            tot = rep["steps"]["all"]["steps"] or 1
+            for t, b in rep["steps"]["all"]["by_crowd_type"].items():
+                chose = ", ".join(f"{k} {v}" for k, v in sorted(b["checker"].items(), key=lambda kv: (-kv[1], kv[0])))
+                out.append(f"| {t} | {b['n']} | {_pct(b['n'] / tot)} | {b['type_match']} | {b['exact_match']} | {chose} |")
+            out.append("")
     if rep["outcomes"]:
         out += ["## Outcome agreement (free-running)", "",
                 "| Version | Sessions | End | first_step | add_to_cart | All three |", "|---|---|---|---|---|---|"]
@@ -609,7 +637,15 @@ def render_markdown(rep: dict) -> str:
                                                     if k in sm), ""]
     c = rep["cost"]
     out += ["## Cost", "", f"${c['usd']:.4f} over {c['checked_steps']} checked steps"
-            + ("" if c["usd_per_step"] is None else f" (${c['usd_per_step']:.5f} per step)") + ".", ""]
+            + ("" if c["usd_per_step"] is None else f" (${c['usd_per_step']:.5f} per step)") + "."]
+    if c.get("basis"):
+        out += [f"Basis: {c['basis']}; allocation `{c.get('allocation')}`."]
+    if c.get("gpu"):
+        g, cs = c["gpu"], c.get("cold_start") or {"seconds": 0.0, "usd": 0.0}
+        out += [f"GPU clock: {g['seconds']:.1f} s x ${g['usd_per_second']:.6f}/s = ${g['usd']:.4f}; cold start charged "
+                f"up front: {cs['seconds']:.1f} s = ${cs['usd']:.4f}. The same calls at token prices: "
+                f"${c['token_usd']:.4f} (not charged). GPU time after this run ended is not included."]
+    out += [""]
     return "\n".join(out)
 
 
@@ -617,11 +653,16 @@ def render_markdown(rep: dict) -> str:
 
 async def check(store, records, *, llm, frac: float = 0.10, mode: str = "steps", seed: int = 0, checker_model: str,
                 crowd_model: str | None = None, prompt_commit: str = "unknown", edits=None, meter=None,
-                allocation: str = "test2", pool: str | None = None, **kw) -> dict:
+                allocation: str = "test2", pool: str | None = None, gpu_clock: bool = False,
+                gpu_usd_per_second: float | None = None, cold_start_seconds: float = 0.0, **kw) -> dict:
     """The plan's ``check(logs, frac) -> agreement``: sample, run the chosen mode(s) and report.
     ``mode`` is ``"steps"``, ``"outcomes"`` or ``"both"``. Relabelled never-exposed B copies are removed from the
     population first. ``pool`` (a label for where the records came from) is written into the report with the seed,
-    fraction and mode."""
+    fraction and mode.
+
+    ``gpu_clock=True`` (needs a ``meter``) holds the meter's GPU clock on ``allocation`` for the run, at
+    ``gpu_usd_per_second`` (default: the meter's rate); see "Spend" in the module docstring. ``cold_start_seconds``
+    is charged once, before any call, at the meter's GPU rate (use one rate for both: the command line does)."""
     if mode not in ("steps", "outcomes", "both"):
         raise ValueError("mode must be 'steps', 'outcomes' or 'both'")
     allr = list(records)
@@ -630,13 +671,40 @@ async def check(store, records, *, llm, frac: float = 0.10, mode: str = "steps",
     info = {"mode": mode, "pool": pool, "frac": frac, "seed": seed, "population": len(recs),
             "excluded_relabelled": len(allr) - len(recs), "sampled": len(sample),
             "by_version": dict(Counter(r["page_version"] for r in sample))}
+    if gpu_clock and meter is None:
+        raise ValueError("gpu_clock=True needs a meter")
     sc = oc = None
-    if mode in ("steps", "both"):
-        sc = await check_steps(store, sample, llm=llm, edits=edits, meter=meter, allocation=allocation, **kw)
-    if mode in ("outcomes", "both") and not (sc and sc.stopped):
-        oc = await check_outcomes(store, sample, llm=llm, model=checker_model, prompt_commit=prompt_commit,
-                                  edits=edits, meter=meter, allocation=allocation, **kw)
-    return agreement_report(sc, oc, checker_model=checker_model, crowd_model=crowd_model, sample_info=info, seed=seed)
+    cold_usd, over = 0.0, False
+    with ExitStack() as stack:
+        clock = stack.enter_context(meter.gpu_clock(allocation, gpu_usd_per_second)) if gpu_clock else None
+        if meter is not None and cold_start_seconds:   # once, here: passing it to both modes would charge it twice
+            try:
+                cold_usd = meter.charge_gpu_seconds(allocation, cold_start_seconds, "checker cold start")
+            except BudgetExceeded:
+                over = True
+        if over:                                       # nothing ran; the report says incomplete
+            sc = StepCheck(stopped="budget") if mode in ("steps", "both") else None
+            oc = OutcomeCheck(stopped="budget") if sc is None else None
+        else:
+            if mode in ("steps", "both"):
+                sc = await check_steps(store, sample, llm=llm, edits=edits, meter=meter, allocation=allocation, **kw)
+            if mode in ("outcomes", "both") and not (sc and sc.stopped):
+                oc = await check_outcomes(store, sample, llm=llm, model=checker_model, prompt_commit=prompt_commit,
+                                          edits=edits, meter=meter, allocation=allocation, **kw)
+    rep = agreement_report(sc, oc, checker_model=checker_model, crowd_model=crowd_model, sample_info=info, seed=seed)
+    c = rep["cost"]
+    c["allocation"] = allocation
+    c["cold_start"] = {"seconds": cold_start_seconds if cold_usd else 0.0, "usd": cold_usd}
+    if clock is None:
+        c["basis"] = "token prices (no GPU clock: understates a self-hosted GPU's bill)"
+        c["usd"] += cold_usd
+    else:   # the clock is closed: its totals are final, and they are what the ledger was charged
+        c["basis"] = "GPU seconds x rate (the meter's GPU clock, plus the stated cold-start seconds)"
+        c["token_usd"] = c["usd"]   # what the same calls would cost at token prices; not charged
+        c["gpu"] = {"seconds": clock.seconds, "usd_per_second": clock.rate, "usd": clock.usd}
+        c["usd"] = clock.usd + cold_usd
+    c["usd_per_step"] = c["usd"] / c["checked_steps"] if c["checked_steps"] else None
+    return rep
 
 
 def checker_client_from_env(*, thinking: bool = False, **kw) -> CheckerClient:
@@ -651,6 +719,13 @@ def checker_client_from_env(*, thinking: bool = False, **kw) -> CheckerClient:
 # ----------------------------------------------------------------------------------------------------- the CLI
 
 POOLS = ("baseline", "determinism", "null-symmetry", "edits")
+
+
+def gpu_rate_from_env() -> float | None:
+    """``ECOSIM_GPU_USD_PER_SECOND`` as a float, or None if unset or empty."""
+    import os
+    raw = os.environ.get("ECOSIM_GPU_USD_PER_SECOND")
+    return float(raw) if raw else None
 
 
 def load_pool(directory, pool: str) -> tuple[list[dict], list[str]]:
@@ -688,7 +763,7 @@ def main(argv=None) -> int:
     import sys
     from pathlib import Path
     ap = argparse.ArgumentParser(prog="python -m ecosim.evaluation.checker", description="Checker tier on a finished "
-                                 "Test 2 run (descriptive only; costs come out of the test2 allocation).")
+                                 "Test 2 run (descriptive only). Costs are GPU seconds x rate, charged to --allocation.")
     ap.add_argument("--dir", default="results/test2", help="the Test 2 output directory")
     ap.add_argument("--pool", default="baseline,edits", help="records to sample from: comma list of baseline, "
                     "determinism, null-symmetry, edits, all, or .jsonl paths (default baseline,edits)")
@@ -699,7 +774,14 @@ def main(argv=None) -> int:
     ap.add_argument("--crowd-model", default=None)
     ap.add_argument("--prompt-commit", default="unknown")
     ap.add_argument("--concurrency", type=int, default=24)
-    ap.add_argument("--cold-start-seconds", type=float, default=0.0)
+    ap.add_argument("--allocation", required=True, choices=sorted(ALLOCATIONS),
+                    help="the budget allocation to charge (no default: test2 for the pre-registered check, reserve "
+                    "for a smoke test)")
+    ap.add_argument("--gpu-usd-per-second", type=float, default=None,
+                    help="the served GPU's price (H100: 0.001192); default $ECOSIM_GPU_USD_PER_SECOND. A real run "
+                    "is refused without one of the two")
+    ap.add_argument("--cold-start-seconds", type=float, default=0.0,
+                    help="GPU seconds already spent before this command (cold start, warm-up); charged once")
     ap.add_argument("--out", default=None, help="report path stem (default <dir>/checker-<mode>)")
     ap.add_argument("--dry-run", action="store_true", help="choose and print the sample; no model calls")
     a = ap.parse_args(argv)
@@ -711,6 +793,11 @@ def main(argv=None) -> int:
         print(f"pool {pool_label}: {len(recs)} sessions, {len(recs) - len(pop)} relabelled never-exposed copies "
               f"excluded, {len(smp)} sampled (seed {a.seed}, fraction {a.fraction}, mode {a.mode})")
         return 0
+    rate = a.gpu_usd_per_second if a.gpu_usd_per_second is not None else gpu_rate_from_env()
+    if rate is None or not rate > 0:
+        raise SystemExit("no GPU price: pass --gpu-usd-per-second or set ECOSIM_GPU_USD_PER_SECOND (H100: 0.001192). "
+                         "The run is charged GPU seconds x this rate, so it is not guessed.")
+    from dataclasses import replace
     from ecosim.infrastructure.spend import Meter
     from ecosim.world import variants
     from ecosim.world.store import load_store
@@ -718,14 +805,20 @@ def main(argv=None) -> int:
     names = sorted({r["edit"] for r in recs if r.get("edit")})
     edits = {n: variants.load_edit(store.root / "edits" / f"{n}.edit.js") for n in names}
     llm = checker_client_from_env()
+    # One rate for the clock and for the cold-start charge (charge_gpu_seconds reads the per-hour price).
+    meter = Meter(prices=replace(Prices.from_env(), gpu_usd_per_hour=rate * 3600.0))
     rep = asyncio.run(check(store, recs, llm=llm, frac=a.fraction, mode=a.mode, seed=a.seed,
                             checker_model=a.checker_model, crowd_model=a.crowd_model, prompt_commit=a.prompt_commit,
-                            edits=edits, meter=Meter(), pool=pool_label, concurrency=a.concurrency,
+                            edits=edits, meter=meter, allocation=a.allocation, gpu_clock=True,
+                            gpu_usd_per_second=rate, pool=pool_label, concurrency=a.concurrency,
                             cold_start_seconds=a.cold_start_seconds))
     stem = Path(a.out) if a.out else Path(a.dir) / f"checker-{a.mode}"
     stem.with_suffix(".json").write_text(json.dumps(rep, indent=2, default=str) + "\n")
     stem.with_suffix(".md").write_text(render_markdown(rep))
+    c = rep["cost"]
     print(f"wrote {stem.with_suffix('.md')} and {stem.with_suffix('.json')}")
+    print(f"charged to {a.allocation}: gpu clock {c['gpu']['seconds']:.1f} s + cold start "
+          f"{c['cold_start']['seconds']:.1f} s at ${rate:.6f}/s = ${c['usd']:.4f}")
     return 0 if not rep.get("stopped") else 1
 
 
