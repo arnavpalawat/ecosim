@@ -44,10 +44,15 @@ Several agents may edit this repo at the same time, each in its own git worktree
 
 ## Git
 
-- One branch per phase (`phase-N/<slug>`), **one commit per micro-phase**, with imperative messages that say what
-  and why.
-- Each commit must pass `python3 -m pytest`.
-- Don't push or open PRs unless the human asks.
+- Work on a branch per micro-phase lane (`phase-N/<id>-<slug>`) in its own worktree.
+- **Commit every small working feature**, not one commit per micro-phase. Several commits per micro-phase is
+  normal. Use imperative messages that say what and why, and end each with the micro-phase id, e.g. `(1.2)`.
+- Each commit must pass `python3 -m pytest`. Never commit half-done work to make a push.
+- **Push each commit to `origin/main` right away** (the human approved this on 2026-12-22):
+  `git fetch origin && git rebase origin/main && python3 -m pytest && git push origin HEAD:main`.
+  If the push is rejected because another agent pushed first, repeat that line. Never force-push `main`.
+  Then also update your lane branch with `git push --force-with-lease origin HEAD:<your-branch>`.
+- Don't open PRs unless the human asks.
 - Stop and report to the human at the end of each phase and at every gate (G1–G5 in the plan).
 
 ## Layout
