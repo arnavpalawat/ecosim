@@ -31,7 +31,9 @@ cap; the per-allocation $20 cap is enforced separately in code by ``ecosim/infra
 
 Overrides at deploy time (env vars read when this file is imported by ``modal deploy``):
   ECOSIM_VLLM_GPU (default "H100"; try "L40S" or "A100-80GB"), ECOSIM_VLLM_MODEL, ECOSIM_VLLM_MAX_LEN (default 16384),
-  ECOSIM_VLLM_CONCURRENCY (default 64).
+  ECOSIM_VLLM_CONCURRENCY (default 64), ECOSIM_VLLM_APP_NAME (default "ecosim-vllm"; a second model needs its own),
+  ECOSIM_VLLM_DEFAULT_CHAT_KWARGS (default none; '{"enable_thinking": false}' for Qwen3-8B).
+Second model (Qwen3-8B, thinking off): exact values, commands and checks are in docs/serving.md.
 """
 from __future__ import annotations
 
@@ -40,11 +42,13 @@ import subprocess
 
 import modal
 
-APP_NAME = "ecosim-vllm"
+APP_NAME = os.environ.get("ECOSIM_VLLM_APP_NAME", "ecosim-vllm")  # a second model gets its own app (docs/serving.md)
 MODEL = os.environ.get("ECOSIM_VLLM_MODEL", "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8")
 GPU = os.environ.get("ECOSIM_VLLM_GPU", "H100")
 MAX_LEN = int(os.environ.get("ECOSIM_VLLM_MAX_LEN", "16384"))  # shopper prompts are a page's text + persona + history
 CONCURRENCY = int(os.environ.get("ECOSIM_VLLM_CONCURRENCY", "64"))  # ~50 parallel shoppers + headroom
+# JSON object of chat-template defaults for every request, e.g. '{"enable_thinking": false}' for hybrid Qwen3-8B.
+DEFAULT_CHAT_KWARGS = os.environ.get("ECOSIM_VLLM_DEFAULT_CHAT_KWARGS", "")
 SECRET_NAME = "ecosim-vllm-key"  # Modal Secret; must define ECOSIM_VLLM_API_KEY
 PORT = 8000
 SCALEDOWN_S = 120
@@ -56,7 +60,11 @@ vllm_cache = modal.Volume.from_name("ecosim-vllm-cache", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .uv_pip_install(f"vllm=={VLLM_VERSION}", "huggingface_hub[hf_transfer]")
-    .env({"HF_HOME": "/hf-cache", "HF_HUB_ENABLE_HF_TRANSFER": "1", "VLLM_CACHE_ROOT": "/vllm-cache"})
+    .env({"HF_HOME": "/hf-cache", "HF_HUB_ENABLE_HF_TRANSFER": "1", "VLLM_CACHE_ROOT": "/vllm-cache",
+          # The container re-imports this file and does NOT see the deploy shell's environment, so the deploy-time
+          # choices travel inside the image env. Without this a model override would deploy but serve the default model.
+          "ECOSIM_VLLM_APP_NAME": APP_NAME, "ECOSIM_VLLM_MODEL": MODEL, "ECOSIM_VLLM_MAX_LEN": str(MAX_LEN),
+          "ECOSIM_VLLM_CONCURRENCY": str(CONCURRENCY), "ECOSIM_VLLM_DEFAULT_CHAT_KWARGS": DEFAULT_CHAT_KWARGS})
 )
 
 app = modal.App(APP_NAME)
@@ -87,7 +95,8 @@ def check_flags():
     """``modal run scripts/modal_vllm.py`` prints which of the names we rely on this vLLM version's sources contain."""
     names = set(vllm_source.remote().split())
     for f in ("enable_prefix_caching", "enable_prompt_tokens_details", "max_num_seqs", "served_model_name",
-              "api_key", "structured_outputs_config", "--max-model-len", "--gpu-memory-utilization"):
+              "api_key", "structured_outputs_config", "--max-model-len", "--gpu-memory-utilization",
+              "--default-chat-template-kwargs", "--reasoning-parser"):
         print(f, "OK" if f in names else "MISSING")
 
 
@@ -114,6 +123,8 @@ def serve():
         "--enable-prefix-caching",
         "--enable-prompt-tokens-details",  # usage.prompt_tokens_details.cached_tokens
     ]
+    if DEFAULT_CHAT_KWARGS:  # e.g. thinking off for Qwen3-8B; a request's own chat_template_kwargs still wins
+        cmd += ["--default-chat-template-kwargs", DEFAULT_CHAT_KWARGS]
     # The key goes in via VLLM_API_KEY (from the Modal Secret), not argv, so vLLM's startup arg dump can't log it.
     env = {**os.environ, "VLLM_API_KEY": os.environ["ECOSIM_VLLM_API_KEY"]}
     subprocess.Popen(cmd, env=env)  # web_server expects a process listening on PORT; Modal waits for it
