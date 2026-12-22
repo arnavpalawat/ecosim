@@ -347,12 +347,108 @@ def test_never_exposed_is_checked_against_the_end_state(base):
 
 
 @slow
-def test_a_baseline_step_that_logged_an_error_is_not_replayed_as_a_divergence(base):
+def test_a_baseline_error_step_that_does_not_reproduce_is_forked_there_and_not_blamed_on_the_edit(base):
     _, a_recs, _ = base
     rec = copy.deepcopy(next(r for r in a_recs if len(r["steps"]) >= 4))
-    rec["steps"][2]["error"] = "ElementNotInteractable: whatever"
+    rec["steps"][2]["error"] = "ElementNotInteractable: whatever"     # on replay the action simply works
     f = _find(rec)
     assert f.kind == "baseline_error_steps" and f.step == 2 and len(f.history) == 2
+
+
+def _refuse_first(monkeypatch, action: dict) -> list:
+    """Make the executor refuse the FIRST attempt at ``action`` on every page, the way a deterministic page refusal
+    does (a blocked click): nothing happens on the page and the step reports an error. Returns the refusals made."""
+    import dataclasses
+    real, refused, calls = BL.execute, set(), []
+
+    async def execute(page, act, obs, *, store=None):
+        if act.to_dict() != action or id(page) in refused:
+            return await real(page, act, obs, store=store)
+        refused.add(id(page))
+        calls.append(action)
+        res = await real(page, BL.Action(type="read"), obs, store=store)      # nothing happens on the page
+        return dataclasses.replace(res, info=dataclasses.replace(res.info, action=act, error="blocked: test"))
+    monkeypatch.setattr(BL, "execute", execute)
+    return calls
+
+
+def _with_error_step(rec, k):
+    """``rec`` as it would have been recorded had the executor refused step k's action and the shopper then tried
+    the same thing again (successfully): the refused step is inserted before step k."""
+    rec = copy.deepcopy(rec)
+    bad = copy.deepcopy(rec["steps"][k])
+    bad.update(error="blocked: test", navigated=False)
+    rec["steps"].insert(k, bad)
+    for n, st in enumerate(rec["steps"]):
+        st["step"] = n
+    return rec
+
+
+@slow
+def test_a_reproducible_baseline_error_step_is_replayed_and_the_shopper_stays_never_exposed(base, monkeypatch):
+    """ONE rule: a baseline session with an error STEP stays in the pairs and its error step is replayed. When B's
+    page refuses the same action, nothing is re-run."""
+    _, a_recs, _ = base
+    rec = next(r for r in a_recs if r["outcome"]["end"] == "checkout")
+    action = rec["steps"][1]["action"]
+    assert sum(1 for x in rec["steps"] if x["action"] == action) == 1
+    calls = _refuse_first(monkeypatch, action)
+    assert _find(_with_error_step(rec, 1)) is None and calls == [action]      # replayed, reproduced, never exposed
+
+
+@slow
+def test_a_rebuild_after_a_replayed_error_step_moves_the_fork_back_to_that_step(base, monkeypatch):
+    """The clean rebuild (``fork.resume``) cannot pass an error step, so a fork that needs a rebuilt page later in
+    the session is made at the error step instead, and counted as a baseline error step."""
+    _, a_recs, _ = base
+    rec = next(r for r in a_recs if r["outcome"]["end"] == "checkout")
+    _refuse_first(monkeypatch, rec["steps"][1]["action"])
+    lied = _with_error_step(rec, 1)
+    lied["outcome"]["end"] = "step_cap"                               # the end-state check will want a rebuild
+    f = _find(lied)
+    assert f is not None and f.kind == "baseline_error_steps" and f.step == 1 and len(f.history) == 1
+    assert f.seen is not None and f.seen.seen_ids("/index.html")
+
+
+class NoCalls:
+    def complete(self, *a, **k):
+        raise AssertionError("a relabel-only edit must make no model call")
+
+
+@slow
+def test_a_relabel_only_edit_makes_zero_model_calls_even_with_baseline_error_steps(base, tmp_path, monkeypatch):
+    """The rehearsal's finding: ``rename-classes`` re-ran 4 sessions (20 model calls) from their baseline error
+    steps. Baseline error steps are replayed now, so a relabel-only edit costs nothing; a baseline session that
+    ENDED in an error is still excluded (no B record) and reported."""
+    path, a_recs, _ = base
+    target = next(r for r in a_recs if r["outcome"]["end"] == "checkout")["steps"][1]["action"]
+    recs, n_err_steps = [], 0
+    for r in a_recs:
+        ks = [k for k, x in enumerate(r["steps"]) if x["action"] == target]
+        if ks:
+            r, n_err_steps = _with_error_step(r, ks[0]), n_err_steps + 1
+        recs.append(copy.deepcopy(r))
+    assert n_err_steps >= 2
+    ended = recs[0]["session_id"]
+    recs[0]["outcome"] = {**recs[0]["outcome"], "end": "error"}       # one baseline session ENDED in an error
+    new = tmp_path / "base.jsonl"
+    new.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    BL.meta_path(new).write_text(BL.meta_path(path).read_text())
+    monkeypatch.setattr(BL._orch._logger(), "read_jsonl",
+                        lambda p: (json.loads(x) for x in open(p).read().splitlines() if x.strip()))
+
+    _refuse_first(monkeypatch, target)       # on the replay too, as on the baseline recorded above
+
+    edit = V.load_edit(STORE.root / "edits" / "rename-classes.edit.js")
+    out = tmp_path / "b.jsonl"
+    summ = run(BL.compare_edit(STORE, edit, new, llm=NoCalls(), out_path=out, concurrency=4, apply_fn=_unsafe, **KW))
+    assert summ.failed == [] and summ.calls_made == 0 and summ.forked == 0 and summ.baseline_error_steps == 0
+    assert summ.never_exposed == len(recs) - 1 and summ.baseline_errors == [ended]
+    b = list(json.loads(x) for x in out.read_text().splitlines())
+    assert len(b) == len(recs) - 1 and all(r["usage"]["calls"] == 0 for r in b)
+    assert ended.rsplit("/", 1)[0] not in {r["session_id"].rsplit("/", 1)[0] for r in b}     # excluded: no B record
+    assert sum(1 for r in b if any(x.get("error") for x in r["steps"])) == n_err_steps - (
+        1 if any(x.get("error") for x in recs[0]["steps"]) else 0)
 
 
 @slow

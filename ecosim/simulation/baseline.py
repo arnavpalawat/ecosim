@@ -25,9 +25,20 @@ If the baseline's action at that step is not legal on B's page, the step is coun
 or renamed what the shopper used); otherwise ``exposed``. Either way the shopper is forked there: the replay page,
 already standing at step k, is handed to ``run_session(resume_from=...)`` with the first k baseline steps copied.
 If an action fails while being replayed (the page refused it after it started), the page is rebuilt with
-``fork.resume`` for the clean prefix, and the failing step is the fork point. A baseline step that itself logged an
-error (``info.error``) is never replayed: the prefix stops before it and the shopper is forked there
-(``baseline_error_steps``), not counted as a divergence caused by the edit.
+``fork.resume`` for the clean prefix, and the failing step is the fork point.
+
+Baseline error steps, and baseline sessions that ended in an error (ONE rule; pre-registration A4 and A6):
+  * A baseline session that ENDED in an error (``outcome.end == "error"``) is excluded from every edit's pairs. It
+    is never replayed, forked or re-run, it has no B record (``baseline_errors``), and it counts toward A4's 5%
+    cutoff of every comparison that would have used it (A6).
+  * A baseline session that only logged an error on a STEP (the executor refused an action, e.g. a blocked click,
+    and the shopper went on) is an ordinary session and stays in the pairs. Its error step is REPLAYED like any
+    other step: when B's page refuses the action too, and the page the shopper sees next is the baseline's (the
+    usual ``obs_hash`` check at the next step), the step matched and nothing is re-run. So an edit that changes
+    nothing a shopper sees (a relabel-only edit) makes ZERO model calls, error steps or not. Only when the error
+    does not reproduce (B's page accepted the action, or the next page differs with nothing changed in view) is
+    the shopper forked at that step and re-run from there, counted as ``baseline_error_steps``: a re-run the edit
+    did not cause. A re-run after a difference the edit DID cause is ``exposed`` or ``diverged`` as usual.
 
 "Never exposed" is verified at the END too: after the last action is replayed, B's final page must agree with the
 baseline's (the checkout page iff the baseline ended at checkout, and the last action navigated iff it did in the
@@ -174,8 +185,8 @@ class CompareSummary:
     exposed: int = 0                 # forked at first exposure
     diverged: int = 0                # forked where the shopper's action no longer exists on B
     changed_unflagged: int = 0       # forked where the reader text differs but nothing changed was flagged in view
-    baseline_error_steps: int = 0    # forked before a baseline step that itself logged an error
-    baseline_errors: list = field(default_factory=list)   # session ids not forked (the baseline ended in error)
+    baseline_error_steps: int = 0    # forked at a baseline error step that did not reproduce on B (see module doc)
+    baseline_errors: list = field(default_factory=list)   # session ids excluded: the baseline ENDED in error (A6)
     skipped: list = field(default_factory=list)           # B session ids already in out_path
     failed: list = field(default_factory=list)
     failed_by_version: dict = field(default_factory=dict)  # {"B": n}: failed sessions incl. records that ended error
@@ -231,14 +242,36 @@ def _history_item(action: Action, info, result) -> HistoryItem:
 async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, entry_path: str) -> _Fork | None:
     """Replay ``rec``'s actions on version B. ``None``: the shopper never sees a difference (matched to the end)."""
     steps = rec["steps"]
-    page = await browser.open_page(base_url.rstrip("/") + "/" + entry_path.lstrip("/"))
+    start = base_url.rstrip("/") + "/" + entry_path.lstrip("/")
+    page = await browser.open_page(start)
     try:
-        infos, history, hashes = [], [], []
+        infos, history, hashes, viewed = [], [], [], []
         seen = SeenTracker()   # what the shopper had in view on the matched prefix (not the fork-point page)
+
+        async def rebuilt(i: int, kind: str) -> _Fork:
+            """A clean page standing at step i (the current one refused or half-did an action), forked there. The
+            clean replay cannot pass a step whose error it would have to reproduce (``fork.resume`` refuses any
+            error), so if the prefix holds a replayed baseline error step the fork moves back to that step."""
+            nonlocal page, seen
+            await page.close()
+            page = None
+            j = next((n for n, x in enumerate(steps[:i]) if x.get("error")), None)
+            if j is not None:
+                i, kind, seen = j, "baseline_error_steps", SeenTracker()
+                for o in viewed[:j]:
+                    seen.observe(o)
+            r = await resume(browser, start, [Action.from_dict(x["action"]) for x in steps[:i]], store=store)
+            return _Fork(i, kind, r, history[:i], seen)
+
+        after_error = False    # the previous step was a baseline error step, replayed
         for i, s in enumerate(steps):
             obs = await read(page)
             flagged = _variants.exposed(obs, changed)
             if flagged or obs.obs_hash != s["obs_hash"]:
+                if after_error and not flagged:
+                    # the error step did not leave B's page as it left the baseline's, and nothing the edit changed
+                    # is in view: the error was not reproducible. Re-run from that step, not counted against the edit
+                    return await rebuilt(i - 1, "baseline_error_steps")
                 act = Action.from_dict(s["action"])
                 try:
                     validate(act, obs, can_go_back=await can_go_back(page))
@@ -249,25 +282,21 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
                 hashes.append(obs.obs_hash)
                 return _Fork(i, kind, ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes), history, seen)
             hashes.append(obs.obs_hash)
-            if s.get("error"):
-                # the baseline's own executor error: not replayable, and not a divergence the edit caused
-                return _Fork(i, "baseline_error_steps", ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes),
-                             history, seen)
             seen.observe(obs)                               # this page matched the baseline: the shopper saw it
+            viewed.append(obs)
             act = Action.from_dict(s["action"])
             if act.type == LEAVE:
                 break                                       # the last step: the shopper leaves, nothing to execute
+            was_error = bool(s.get("error"))
             try:
                 res = await execute(page, act, obs, store=store)
-                if res.info.error:
-                    raise ReplayDiverged(i, act, res.info.error)
+                if bool(res.info.error) != was_error:
+                    raise ReplayDiverged(i, act, res.info.error or "the action worked; the baseline logged an error")
             except (IllegalAction, StaleObservation, ReplayDiverged):
-                # the page refused (or half-did) the action: rebuild a clean page at step i and fork there
-                await page.close()
-                page = None
-                r = await resume(browser, base_url.rstrip("/") + "/" + entry_path.lstrip("/"),
-                                 [Action.from_dict(x["action"]) for x in steps[:i]], store=store)
-                return _Fork(i, "diverged", r, history, seen)
+                # the page refused (or half-did) the action, or did not repeat the baseline's own error: rebuild a
+                # clean page at step i and fork there. An error step that does not reproduce is not the edit's doing
+                return await rebuilt(i, "baseline_error_steps" if was_error else "diverged")
+            after_error = was_error                         # the baseline's own executor error, reproduced on B
             infos.append(res.info)
             history.append(_history_item(act, res.info, res))
         # "never exposed" must hold at the end too: the page after the last action must be where the baseline ended
@@ -275,13 +304,7 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
             at_checkout = _ckey(page.raw.url) == _ckey(store.facts["pages"]["checkout"])
             if at_checkout != (rec["outcome"]["end"] == "checkout") or bool(infos[-1].navigated) != bool(
                     steps[-1]["navigated"]):
-                i = len(steps) - 1
-                history.pop()
-                await page.close()
-                page = None
-                r = await resume(browser, base_url.rstrip("/") + "/" + entry_path.lstrip("/"),
-                                 [Action.from_dict(x["action"]) for x in steps[:i]], store=store)
-                return _Fork(i, "diverged", r, history, seen)
+                return await rebuilt(len(steps) - 1, "diverged")
         await page.close()
         return None
     except BaseException:
@@ -346,6 +369,7 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
         if (r["store"], r["model"], r["prompt_commit"], r["crowd_id"]) != (
                 meta["store"], meta["model"], meta["prompt_commit"], meta["crowd_id"]):
             raise BaselineMismatch(f"record {r['session_id']} was not made under the baseline's identity")
+    _orch.by_session_id(recs, baseline_path)                 # two baseline sessions with one id: refused
     recs = _sampled_order(meta, recs)
     if n_pairs is not None:
         recs = recs[:n_pairs]
@@ -361,7 +385,7 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
 
     existing = {}
     try:
-        existing = {r["session_id"]: r for r in log.read_jsonl(out_path)}
+        existing = _orch.by_session_id(log.read_jsonl(out_path), out_path)
     except FileNotFoundError:
         pass
     _orch.check_resume(existing, {
