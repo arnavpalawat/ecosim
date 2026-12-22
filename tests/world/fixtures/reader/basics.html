@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Basics Page</title>
+<style>
+body{margin:0;font:16px/1.4 sans-serif}
+section,header,footer,aside{margin:4px 0;padding:4px}
+.tiny{width:12px;height:12px;padding:0;font-size:6px;overflow:hidden}
+.big{width:300px;height:80px}
+.faint{color:#f6f6f6;background:#fff;border:0}
+</style></head>
+<body>
+<header><nav aria-label="Main"><a href="/shipping.html?x=1">Shipping info</a> <a href="https://example.org/out?a=1">External   Site</a></nav></header>
+<main>
+<section><h1>Welcome</h1>
+<p>Some   prose
+with   odd whitespace.</p>
+<a href="/a.html">  Multi
+   space  </a>
+<a href="/logo.html"><img alt="Logo alt" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="20"></a>
+<button type="button" aria-label="Close dialog">X</button>
+<button type="button" class="big">Big action</button>
+<button type="button" disabled>Pay now</button>
+<button type="button" class="tiny faint" disabled>t</button>
+<button type="button">Buy again</button>
+<button type="button">Buy again</button>
+</section>
+<section><h2>Details</h2>
+<p>Pick options below.</p>
+<label for="sz">Size</label><select id="sz"><option>8 x 10 in</option><option selected>12 x 16 in</option><option>18 x 24 in</option></select>
+<label for="gift">Gift note</label><input id="gift" type="text" value="hello">
+<input type="text" placeholder="Search here">
+<label>Qty <input type="number" value="2"></label>
+<label><input type="checkbox" checked> Gift wrap</label>
+<label><input type="checkbox"> Newsletter</label>
+<label><input type="radio" name="r" value="a" checked> Red</label>
+<label><input type="radio" name="r" value="b"> Blue</label>
+<a href="/more.html">More</a> <a href="/more2.html">More</a>
+</section>
+<aside><h3>Side note</h3><p>An aside.</p><a href="/aside.html">Aside link</a></aside>
+</main>
+<footer><a href="/about.html">About us</a></footer>
+</body></html>

@@ -1,0 +1,27 @@
+PAGE: Dune Gradient Art Print | Tamsin Hollow (/products/dune-gradient-print.html)
+VIEW: 0% down · in view: Dune Gradient Art Print; What's included
+OUTLINE: Dune Gradient Art Print [in view] | What's included [in view] | Description [below] | Prices by option [below] | Shipping and returns [below] | Reviews [below]
+--- (untitled) [in view]
+[e-e6b6f241] link "Tamsin Hollow" -> /index.html (large)
+[e-47034f63] link "Cart (0)" -> /cart.html
+--- (untitled) [in view]
+[e-66b476bf] link "Wall Art" -> /collections/wall-art.html
+[e-6aa73a4f] link "Textiles & Tabletop" -> /collections/home-goods.html
+[e-c6e40cfc] link "About" -> /about.html
+--- (untitled) [in view]
+/ / Dune Gradient Art Print
+[e-09a7646e] link "Home" -> /index.html
+[e-5d0d300b] link "Wall Art" -> /collections/wall-art.html
+--- Dune Gradient Art Print [in view]
+4.7 out of 5 (3 reviews) $26.00 A sunrise gradient of sand, clay and blush, soft enough for a bedroom and bold enough for a hallway. Size Material Quantity
+[e-55b69a48] select "Size" = "8 x 10 in" | options: 8 x 10 in; 12 x 16 in; 18 x 24 in (large)
+[e-c9d81d04] select "Material" = "Matte paper" | options: Matte paper; Canvas (large)
+[e-3a9d3363] number "Quantity" = "1" (large)
+[e-00761978] button "Add to cart" (large)
+--- What's included [in view]
+Print only (frame not included) Hanging hardware for canvas
+--- Description [below]
+--- Prices by option [below]
+--- Shipping and returns [below]
+--- Reviews [below]
+--- (untitled) [below]

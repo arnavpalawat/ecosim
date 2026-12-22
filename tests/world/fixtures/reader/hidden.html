@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Hidden Test</title>
+<meta name="description" content="qzmetaqz">
+<style>
+/* qzstylecommentqz */
+body{margin:0;font:16px/1.4 sans-serif}
+.h-dn{display:none}
+.h-vh{visibility:hidden}
+.h-vc{visibility:collapse}
+.h-op{opacity:0}
+.h-w0{width:0;overflow:hidden}
+.h-h0{height:0;overflow:hidden}
+.h-clip{position:absolute;clip:rect(0,0,0,0)}
+.h-clippath{clip-path:inset(50%)}
+.h-1px{display:block;width:1px;height:1px;overflow:hidden}
+.h-above{position:absolute;top:-5000px;left:0}
+.h-right{position:absolute;left:5000px;top:0}
+</style>
+<script>var s = "qzscriptqz";</script></head>
+<body>
+<main>
+<section><h1>Visibility</h1>
+<p>qzvisibleqz plain paragraph</p>
+<a href="/vis.html">qzvislinkqz</a>
+<button type="button">Visible Button <span aria-hidden="true">qzbtnspanqz</span></button>
+
+<p class="h-dn">qzdisplaynoneqz</p>
+<p class="h-vh">qzvisibilityhiddenqz</p>
+<table><tr class="h-vc"><td>qzvisibilitycollapseqz</td></tr></table>
+<p class="h-op">qzopacityqz</p>
+<p class="h-w0">qzwidthzeroqz</p>
+<p class="h-h0">qzheightzeroqz</p>
+<p class="h-clip">qzclipqz</p>
+<p class="h-clippath">qzclippathqz</p>
+<span class="h-1px">qzonepxqz</span>
+<p class="h-above">qzaboveqz</p>
+<div inert><p>qzinertqz</p></div>
+<div class="h-dn"><p><span>qznestedqz</span></p></div>
+
+<p hidden>qzhiddenattrqz</p>
+<p aria-hidden="true">qzariahiddenqz</p>
+<p style="display:none">qzinlinenoneqz</p>
+<p style="visibility:hidden">qzinlinevisqz</p>
+<template><p>qztemplateqz</p></template>
+<noscript><p>qznoscriptqz</p></noscript>
+<svg width="50" height="20"><text x="0" y="10">qzsvgtextqz</text></svg>
+
+<a class="h-dn" href="/hid1.html">qzhidlinkqz</a>
+<button type="button" style="display:none">qzhidbtnqz</button>
+<select aria-hidden="true" aria-label="qzhidselqz"><option>qzhidoptqz</option></select>
+<input type="text" hidden placeholder="qzhidinputqz">
+</section>
+<section hidden><h2>qzhidsecqz</h2><p>x</p></section>
+<section class="h-dn"><h2>qzhidsec2qz</h2><p>y</p></section>
+</main>
+<p class="h-right">qzrightqz</p>
+</body></html>

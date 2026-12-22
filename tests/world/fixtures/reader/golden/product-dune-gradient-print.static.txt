@@ -1,0 +1,39 @@
+PAGE: Dune Gradient Art Print | Tamsin Hollow (/products/dune-gradient-print.html)
+OUTLINE: Dune Gradient Art Print | What's included | Description | Prices by option | Shipping and returns | Reviews
+--- (untitled)
+[e-fe954044] link "Skip to content" -> /products/dune-gradient-print.html
+--- (untitled)
+[e-e6b6f241] link "Tamsin Hollow" -> /index.html
+[e-47034f63] link "Cart (0)" -> /cart.html
+--- (untitled)
+[e-66b476bf] link "Wall Art" -> /collections/wall-art.html
+[e-6aa73a4f] link "Textiles & Tabletop" -> /collections/home-goods.html
+[e-c6e40cfc] link "About" -> /about.html
+--- (untitled)
+/ / Dune Gradient Art Print
+[e-09a7646e] link "Home" -> /index.html
+[e-5d0d300b] link "Wall Art" -> /collections/wall-art.html
+--- Dune Gradient Art Print
+4.7 out of 5 (3 reviews) $26.00 A sunrise gradient of sand, clay and blush, soft enough for a bedroom and bold enough for a hallway. Size Material Quantity
+[e-55b69a48] select "Size" = "8 x 10 in" | options: 8 x 10 in; 12 x 16 in; 18 x 24 in
+[e-c9d81d04] select "Material" = "Matte paper" | options: Matte paper; Canvas
+[e-3a9d3363] number "Quantity" = "1"
+[e-00761978] button "Add to cart"
+--- What's included
+Print only (frame not included) Hanging hardware for canvas
+--- Description
+A sunrise gradient of sand, clay and blush, soft enough for a bedroom and bold enough for a hallway. Smooth colour gradients Fade-resistant inks Ships flat in a protective sleeve
+--- Prices by option
+Size Material Price 8 x 10 in Matte paper $26.00 8 x 10 in Canvas $52.00 12 x 16 in Matte paper $40.00 12 x 16 in Canvas $76.00 18 x 24 in Matte paper $62.00 18 x 24 in Canvas $118.00
+--- Shipping and returns
+Free shipping on orders over $75.00. Otherwise shipping is a flat $6.95. Returns accepted within 30 days of delivery. See and .
+[e-b4a77c42] link "shipping" -> /shipping.html
+[e-808f77b6] link "returns" -> /returns.html
+--- Reviews
+Imogen R. 5 out of 5 stars The colours are calmer in person than on my screen. It fills the wall above my desk nicely. Dev P. 4 out of 5 stars Lovely print. The canvas is heavier than I expected, which I like. Sunniva L. 5 out of 5 stars Arrived flat and undamaged. Hung it in ten minutes. Reviews are invented for this demo store.
+--- (untitled)
+Tamsin Hollow Calm colour for every room. Tamsin Hollow is a fictional demo store. No orders are taken and no payment is processed.
+[e-a10ce253] link "About" -> /about.html
+[e-33ad2c45] link "Shipping" -> /shipping.html
+[e-1422658d] link "Returns" -> /returns.html
+[e-ed782600] link "Contact" -> /contact.html
