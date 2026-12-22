@@ -10,7 +10,8 @@ Message layout (variant "full"; the cacheable prefix is messages[0] and messages
 
     [0] system : SYSTEM_TEXT (identical for every call of a variant)
     [1] user   : "Current page:" + obs.text exactly as the reader produced it   (identical for every persona)
-    [2] user   : persona block, "So far", "Previous state", instruction
+    [2] user   : persona block, "So far", the seen block (only with ``seen=``, layout mode), "Previous state",
+                 instruction
 
 The page has its own message, so "identical up to the persona block" is simply ``messages[:2]`` being equal.
 The "no_persona" variant drops the persona block from [2] and the one persona rule from the system text, nothing
@@ -26,7 +27,7 @@ from ecosim.cognition.mental_state import MentalState, StepOutputError, state_sc
 from ecosim.config.action_config import Action, action_schema
 
 __all__ = [
-    "HistoryItem", "SYSTEM_TEXT", "SYSTEM_TEXT_NO_PERSONA", "INSTRUCTION", "NO_PERSONA_LINE", "MAX_HISTORY",
+    "HistoryItem", "SeenTracker", "SYSTEM_TEXT", "SYSTEM_TEXT_NO_PERSONA", "INSTRUCTION", "NO_PERSONA_LINE", "MAX_HISTORY",
     "step_schema", "parse_step", "build_messages", "render_persona", "render_history", "StepOutputError",
 ]
 
@@ -52,12 +53,18 @@ _SYSTEM_LINES = [
     "costs too much, they cannot find what they need, or they are done.",
     "- Use only what is shown in the page text. Do not assume prices, features, stock, shipping or policies that "
     "are not shown.",
-    "- You can only act on elements that are listed on the page. A section marked [below] or [above] is not on "
-    "screen yet: use scroll_to to bring it into view.",
+    "- You can only act on elements that are listed on the page. Each section starts with a line like "
+    "\"--- [s-1a2b3c4d] Title [below]\". A section marked [below] or [above] is not on screen yet: use scroll_to "
+    "with the id in square brackets on that line to bring it into view.",
+    "- Don't scroll back to a section you have already looked at unless you need to use something in it. Once "
+    "you've seen what this person would want to see, make the decision they would make: choose options and add to "
+    "cart, look at something else, or leave.",
     "- Never enter personal or payment details.",
     "- The state comes first. The stage is where the person is: explore, evaluate, compare, decide or confirm. "
     "Beliefs are short judgements about things on the page, each with the evidence for it. Doubts are what they are "
     "unsure about. The intention says what they are about to do and why. Then give the action.",
+    "- Update the state every turn: record what you just learned as beliefs with their evidence, drop doubts that "
+    "are now answered, and write a new intention. Don't repeat an intention you've already carried out.",
     "- Return only the JSON object, with no other text.",
 ]
 
@@ -220,10 +227,59 @@ def render_history(history) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------- what has been looked at
+
+
+class SeenTracker:
+    """What the shopper has had in view, per page, and which pages they have visited. Pure bookkeeping.
+
+    ``observe(obs)`` is called with every fresh observation, before the prompt is built; it is idempotent. Only
+    layout-mode observations count (static mode has no viewport, so nothing is known about what was seen). A
+    section partly in view counts as seen (``in_view``, reader section 5). Only sections with a heading are tracked.
+    Pages are keyed by ``obs.url``; their titles are kept in order of first visit.
+    """
+
+    def __init__(self) -> None:
+        self._seen: dict[str, set[str]] = {}
+        self._titles: dict[str, str] = {}
+
+    def observe(self, obs) -> None:
+        if getattr(obs, "mode", None) != "layout":
+            return
+        self._titles.setdefault(obs.url, obs.title)
+        seen = self._seen.setdefault(obs.url, set())
+        seen.update(s.id for s in obs.sections if s.heading and s.in_view)
+
+    def seen_ids(self, url: str) -> frozenset:
+        return frozenset(self._seen.get(url, ()))
+
+    def render(self, obs) -> str:
+        """The block for ``obs``'s page ('' when there is nothing to say, e.g. static mode)."""
+        if getattr(obs, "mode", None) != "layout":
+            return ""
+        seen = self._seen.get(obs.url, set())
+        looked, not_yet = [], []
+        for s in obs.sections:
+            if not s.heading:
+                continue
+            h = _one_line(s.heading)
+            bucket = looked if s.id in seen else not_yet
+            if h not in looked and h not in not_yet:
+                bucket.append(h)
+        lines = []
+        if looked:
+            lines.append("On this page you have already looked at: " + "; ".join(looked) + ".")
+        if not_yet:
+            lines.append("Not yet looked at: " + "; ".join(not_yet) + ".")
+        pages = [_one_line(t) for u, t in self._titles.items() if u != obs.url] + ["this page"]
+        lines.append("Pages visited: " + "; ".join(pages) + ".")
+        return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------- messages
 
 
-def build_messages(obs, persona, history, prev_state, *, variant: str = "full") -> list[dict]:
+def build_messages(obs, persona, history, prev_state, *, variant: str = "full", seen=None) -> list[dict]:
     if variant not in _VARIANTS:
         raise ValueError(f"variant must be one of {list(_VARIANTS)}, got {variant!r}")
     full = variant == "full"
@@ -235,7 +291,12 @@ def build_messages(obs, persona, history, prev_state, *, variant: str = "full") 
     blocks = []
     if full:
         blocks.append(render_persona(persona))
-    blocks += [render_history(history), prev, INSTRUCTION]
+    blocks.append(render_history(history))
+    if seen is not None:
+        block = seen.render(obs)
+        if block:
+            blocks.append(block)
+    blocks += [prev, INSTRUCTION]
     return [
         {"role": "system", "content": SYSTEM_TEXT if full else SYSTEM_TEXT_NO_PERSONA},
         {"role": "user", "content": "Current page:\n" + obs.text},

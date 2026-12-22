@@ -696,3 +696,86 @@ def test_largest_valid_output_fits_in_700_tokens():
     out = {"state": state, "action": longest_legal_action(obs)}
     assert schema_check.accepts(out, step_schema(obs, can_go_back=True)), "the budget case must itself be valid"
     assert tokens(json.dumps(out)) < 700, tokens(json.dumps(out))
+
+
+# --------------------------------------------------------------------------- seen tracker (fix/shopper-memory)
+
+SeenTracker = _lookup("SeenTracker")
+
+
+def bm(obs, persona, history, seen=None):
+    return build_messages(obs, persona, list(history), None, seen=seen)
+
+
+def lobs(url, title, secs):
+    """A layout-mode observation stand-in: secs = [(id, heading, in_view)]."""
+    return SimpleNamespace(
+        mode="layout", url=url, title=title, text=f"PAGE: {title}",
+        sections=[SimpleNamespace(id=i, heading=h, in_view=v) for i, h, v in secs])
+
+
+def seen_block(tr, obs):
+    m = bm(obs=obs, persona=fixed_persona(), history=numbered_history(1), seen=tr)
+    return m[2]["content"]
+
+
+def test_seen_block_exact_text_and_position():
+    tr = SeenTracker()
+    o = lobs("/p.html", "Print", [("s-1", "Gallery", True), ("s-2", "Details", False), ("s-3", "Reviews", False),
+                                  ("s-4", "", True)])
+    tr.observe(o)
+    c = seen_block(tr, o)
+    assert ("On this page you have already looked at: Gallery.\nNot yet looked at: Details; Reviews.\n"
+            "Pages visited: this page.") in c
+    assert c.index("So far:") < c.index("On this page you") < c.index("Previous state:")
+
+
+def test_seen_accumulates_per_url_and_survives_revisit():
+    tr = SeenTracker()
+    a1 = lobs("/a", "Home", [("s-1", "Hero", True), ("s-2", "Shop", False)])
+    a2 = lobs("/a", "Home", [("s-1", "Hero", False), ("s-2", "Shop", True)])
+    b = lobs("/b", "Print", [("s-9", "Gallery", True)])
+    for o in (a1, a2, b):
+        tr.observe(o)
+    c = seen_block(tr, a1)
+    assert "already looked at: Hero; Shop." in c and "Not yet looked at" not in c
+    assert "Pages visited: Print; this page." in c
+    c = seen_block(tr, b)
+    assert "already looked at: Gallery." in c and "Pages visited: Home; this page." in c
+    tr.observe(a1)  # idempotent, and a revisit keeps the memory
+    assert tr.seen_ids("/a") == {"s-1", "s-2"}
+
+
+def test_seen_empty_lines_omitted():
+    tr = SeenTracker()
+    o = lobs("/a", "Home", [("s-1", "Hero", False)])
+    tr.observe(o)
+    c = seen_block(tr, o)
+    assert "already looked at" not in c and "Not yet looked at: Hero." in c
+
+
+def test_static_mode_and_none_render_nothing():
+    tr = SeenTracker()
+    obs = page_obs()
+    tr.observe(obs)
+    assert tr.seen_ids(obs.url) == frozenset()
+    base = bm(obs=obs, persona=fixed_persona(), history=numbered_history(1))
+    assert bm(obs=obs, persona=fixed_persona(), history=numbered_history(1), seen=tr) == base
+    o = lobs("/a", "Home", [("s-1", "Hero", True)])
+    assert bm(obs=o, persona=fixed_persona(), history=numbered_history(1), seen=None) == \
+        bm(obs=o, persona=fixed_persona(), history=numbered_history(1))
+
+
+def test_seen_block_keeps_cacheable_prefix():
+    tr = SeenTracker()
+    o = lobs("/a", "Home", [("s-1", "Hero", True)])
+    tr.observe(o)
+    m1 = bm(obs=o, persona=fixed_persona(), history=numbered_history(1), seen=tr)
+    m2 = bm(obs=o, persona=sample(1, 5)[0], history=numbered_history(2), seen=tr)
+    assert m1[:2] == m2[:2]
+
+
+def test_system_text_names_where_the_scroll_id_is():
+    t = system_text(build())
+    assert "square brackets" in t and "scroll_to" in t and "already looked at" in t
+    assert "Update the state every turn" in t

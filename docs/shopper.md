@@ -53,6 +53,12 @@ Order matters: vLLM reuses the longest shared **prefix**, and many shoppers look
 4. **So far**: the last 6 actions, one line each, oldest first: `<n>. <type> <target role> "<target name>"` plus
    ` -> <new page title>` when it navigated. Earlier steps are summarised as `(… <k> earlier steps)`. No step counter
    and no mention of a step limit, since a real shopper doesn't know one.
+4a. **What has been looked at** (added 2026-12-22, `SeenTracker`, passed as `build_messages(..., seen=)`): between
+   "So far" and "Previous state", three lines, each omitted when empty: `On this page you have already looked at: <heading>; ...`,
+   `Not yet looked at: <headed sections of this page never in view>`, `Pages visited: <title>; ...; this page.` A section
+   partly in view counts as looked at; memory is per page URL and survives revisits. **Static mode (OPeRA replay)
+   and `seen=None` render nothing** (no viewport, so nothing is known). The block is after the page message, so
+   `messages[:2]` is unchanged.
 5. **Previous state**: the previous `MentalState` as compact JSON, or `(none: just arrived)` on the first step.
    **In OPeRA replay there is no previous state** (each step is predicted independently under the true history), so
    this block always reads `(none)` there. That's stated in the Test 1 labels.
@@ -70,7 +76,13 @@ It must say, in plain words:
 - **Leaving is a normal outcome.** Use `leave` when this person would stop: not interested, too expensive, can't
   find what they need, or done.
 - Use only what's shown in the page text. Don't assume prices, features, stock or policies that aren't shown.
-- You can only act on listed elements. To see a section marked `[below]` or `[above]`, use `scroll_to`.
+- You can only act on listed elements. To see a section marked `[below]` or `[above]`, use `scroll_to` with the id in
+  square brackets on its `---` line.
+- Don't scroll back to a section already looked at unless something in it is needed; once the person has seen what they
+  would want to see, make the decision they would make (choose options and add to cart, look elsewhere, or leave).
+  Nothing pushes toward buying or leaving.
+- Update the state every turn: new beliefs with evidence, answered doubts dropped, a new intention; don't repeat an
+  intention already carried out.
 - Never enter personal or payment details.
 - Return only the JSON.
 
@@ -113,5 +125,10 @@ out, never guessed.
 - `StepOutputError` (a `ValueError`) and `state_schema()` live in `mental_state.py`; `HistoryItem` lives in
   `prompts.py`. `render_persona(None)` gives `Persona: not available.`; budgets are rounded to whole dollars.
 - Measured on the mock product page: input about 914 tokens, largest valid output about 530 tokens.
+
+- **2026-12-22 (shopper memory, after the 2.5 smoke test):** all 10 smoke shoppers looped on `scroll_to` with an
+  unchanged intention (`results/2.5-smoke.md`). Part 1 (decision 0018) put section ids in the page text; this part adds
+  `SeenTracker` (§3 item 4a) and the three system-text rules in §4. The policy keeps one tracker per session and, on a
+  fork, `find_fork` fills it while replaying the prefix (`resume_from["seen"]`).
 
 Out of scope for 2.3: calling the model, retries, the session loop (2.5), log format (2.4), OPeRA history mapping (5.2).
