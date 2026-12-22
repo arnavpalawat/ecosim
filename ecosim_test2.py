@@ -9,7 +9,9 @@
 freeze record it runs only with ``--dev``: a development run, labelled in the run log and the report, whose report
 never says the go criteria pass. ``--dev`` does not excuse a drifted prompt when the record exists.
 Resumable: a re-run continues where it stopped and never re-runs a finished stage. ``--stages`` runs a subset of
-baseline,4a,4b,4c,report (earlier stages must already be finished). The API key is read from the environment by the
+baseline,4a,4b,4c,report (earlier stages must already be finished); every invocation writes the report.
+The sizes (``--n-baseline`` and the pair counts) default to the pre-registered ones; ``run`` refuses anything smaller
+unless ``--dev``, where the minimums scale with the sizes given and the report says so. The API key is read from the environment by the
 model client and is never printed.
 """
 from __future__ import annotations
@@ -24,7 +26,8 @@ from ecosim.evaluation import test2
 
 def _cfg(a, model: str = "unset", prompt_commit: str = "unset") -> test2.Test2Config:
     return test2.Test2Config(model=model, prompt_commit=prompt_commit, out_dir=a.out_dir, concurrency=getattr(a, "concurrency", 32),
-                             steps_per_session=a.steps, usd_per_step=a.usd_per_step, dev=getattr(a, "dev", False))
+                             steps_per_session=a.steps, usd_per_step=a.usd_per_step, dev=getattr(a, "dev", False),
+                             **{k: getattr(a, k) for k in test2.REGISTERED_SIZES})
 
 
 def cmd_plan(a) -> int:
@@ -79,6 +82,9 @@ def main(argv=None) -> int:
         sp.add_argument("--steps", type=int, default=test2.DEFAULT_STEPS,
                         help="steps per session for the projection (replace with the measured figure)")
         sp.add_argument("--usd-per-step", type=float, default=test2.PLANNING_USD_PER_STEP)
+        for k, v in test2.REGISTERED_SIZES.items():
+            sp.add_argument("--" + k.replace("_", "-"), type=int, default=v,
+                            help=f"pre-registered: {v}" + ("; run refuses less unless --dev" if name == "run" else ""))
         if name == "plan":
             sp.add_argument("--remaining", type=float, default=None, help="dollars left in the test2 allocation")
             sp.set_defaults(fn=cmd_plan)

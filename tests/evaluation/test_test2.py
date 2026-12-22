@@ -317,8 +317,10 @@ def test_projection_uses_the_ledgers_gpu_dollars_not_the_records_token_usd_and_i
     out = run(cfg(tmp_path), be, meter=m)
     assert [c[0] for c in be.calls] == ["baseline"]
     assert out.status == "needs_amendment" and "measured $0.01000 per session" in out.message
-    # the stage alone (50 sessions, $0.50) would fit the $8.50 left, but it plus every later stage ($12.25) does not
-    assert "$0.50 for the stage" in out.message and "$12.25 for it and every unfinished stage" in out.message
+    # the stage alone (50 sessions, $0.50) would fit the $8.50 left, but it plus every later stage does not: 350
+    # from-scratch sessions ($3.50) and 1,750 edited ones at reuse 0.8 ($14.00; no edit stage has run, so the fallback)
+    assert "$0.50 for the stage" in out.message and "$17.50 for it and every unfinished stage" in out.message
+    assert "reuse 0.8 (no edit stage has been measured here yet)" in out.message
     d = json.loads((Path(cfg(tmp_path).out_dir) / "baseline.done.json").read_text())
     assert d["gpu_usd"] == pytest.approx(3.0, rel=1e-6) and d["usd_per_session"] == pytest.approx(0.01, rel=1e-6)
 
@@ -526,7 +528,9 @@ def test_the_run_log_is_append_only_and_the_report_lists_every_invocation(tmp_pa
     run(cfg(tmp_path), Fake(), meter=m, only=["baseline"])
     run(cfg(tmp_path), Fake(), meter=m, only=["baseline", "4a", "report"])
     d = outdir(tmp_path)
-    ev = [json.loads(x) for x in (d / "run_log.jsonl").read_text().splitlines()]
+    every = [json.loads(x) for x in (d / "run_log.jsonl").read_text().splitlines()]
+    ev = [e for e in every if e["event"] in ("start", "end")]          # one of each per invocation; stage lines apart
+    assert {e["event"] for e in every} == {"start", "end", "stage_start", "stage_end"}
     assert [e["event"] for e in ev] == ["start", "end", "start", "end"] and [e["invocation"] for e in ev] == [1, 1, 2, 2]
     st = ev[2]
     assert st["commit"] and st["dirty_code"] in (True, False) and st["args"]["only"] == "baseline,4a,report"
@@ -584,7 +588,7 @@ def test_the_report_funnel_exposure_and_low_exposure_label(tmp_path):
 def test_plan_shows_both_reuse_factors_and_what_is_left_for_the_checker():
     plan = test2.plan_test2(test2.Test2Config())
     by = {rc["reuse"]: rc for rc in plan.reuse_cases}
-    assert set(by) == {0.5, 1.0} and by[1.0]["worst"] > by[0.5]["worst"]
+    assert set(by) == {0.5, 0.8, 1.0} and by[1.0]["worst"] > by[0.8]["worst"] > by[0.5]["worst"]
     assert by[0.5]["left"] == pytest.approx(11.5 - by[0.5]["worst"])
     txt = plan.render()
     assert "reuse 0.5" in txt and "reuse 1" in txt and "left for the checker" in txt

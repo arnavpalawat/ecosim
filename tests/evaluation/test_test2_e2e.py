@@ -39,18 +39,23 @@ def test_tiny_run_end_to_end(tmp_path):
     store = load_store(test2.STORE_SLUG)
     cfg = test2.Test2Config(model="fake-model", prompt_commit=PC, out_dir=str(tmp_path / "t2"), n_baseline=12,
                             determinism_pairs=4, null_pairs=8, mechanical_pairs=6, pilot_pairs=6, concurrency=4,
-                            n_boot=100, edits=("remove-add-to-cart", "rename-classes"))
+                            n_boot=100, edits=("remove-add-to-cart", "rename-classes"), dev=True)
     llm = FakeLLM(script)
     backend = test2.LiveBackend(store, llm, model="fake-model", prompt_commit=PC, concurrency=4)
     # the freeze check reads docs/frozen_prompt.json from the repo; this test must not depend on whether one exists
     backend.prompt_freeze = lambda dev=False: {"state": "frozen", "commit": PC, "content_hash": "test"}
+    # sizes this small are refused by the real backend, before anything is written, unless the run is a dev run
+    import dataclasses
+    with pytest.raises(test2.Test2Error, match=r"mechanical_pairs=6 \(minimum 100\)"):
+        asyncio.run(test2.run_test2(dataclasses.replace(cfg, dev=False), backend, log=lambda s: None))
+    assert not llm.calls and not (Path(cfg.out_dir) / "run_log.jsonl").exists()
     out = asyncio.run(test2.run_test2(cfg, backend, log=lambda s: None))
-    # 12 baseline personas cannot supply the 100-pair minimum of a neutral edit: that stage is INCOMPLETE (A6: a stage
-    # is complete only at its requested count), everything before it finished and was scored
-    assert out.status == "incomplete" and "ran out after 12 of 100 pairs" in out.message, out.message
+    # a dev run's minimums scale with its sizes: the mechanical check needs its 6 pairs and the neutral edit's pilot
+    # minimum is 6 (cap 18), so both stages finish and are scored (they used to finish and be scored "incomplete")
+    assert out.status == "complete", out.message
     d = Path(cfg.out_dir)
-    assert (d / "edit-remove-add-to-cart.done.json").exists() and not (d / "edit-rename-classes.done.json").exists()
-    assert (d / "edit-rename-classes.incomplete.json").exists()
+    assert (d / "edit-remove-add-to-cart.done.json").exists() and (d / "edit-rename-classes.done.json").exists()
+    assert not list(d.glob("*.incomplete.json"))
     for f in ("baseline", "determinism", "null-symmetry", "edit-remove-add-to-cart", "edit-rename-classes"):
         recs = list(read_jsonl(d / f"{f}.jsonl"))
         assert recs and all(validate_record(r) == [] for r in recs), f
@@ -62,8 +67,15 @@ def test_tiny_run_end_to_end(tmp_path):
     assert "pass (pipeline check: zero discordant pairs" in md                  # 4a: the scripted model never varies
     assert "Not run" in md and "vague-cta" in md                                  # edits outside this tiny run
     j = json.loads((d / "report.json").read_text())
-    assert j["status"] == "incomplete" and j["provenance"]["page_hashes_seen"]["A"]
-    assert j["scorer"]["results"]["mechanical"]["outcome"] == "add_to_cart"          # A6
+    assert j["status"] == "complete" and j["provenance"]["page_hashes_seen"]["A"]
+    mech = j["scorer"]["results"]["mechanical"]
+    assert mech["outcome"] == "add_to_cart" and mech["required_n"] == 6 and not mech["incomplete"]     # A6; scaled
+    assert "REDUCED SIZES" in md and "`mechanical_pairs` 6 (registered 100)" in md and "incomplete (6 of 100" not in md
+    # the exposure table is truthful for the relabel-only edit: every session a copy, no model call
+    x = j["exposure"]["rename-classes"]
+    assert x["sessions"] == x["never_exposed"] == 6 and x["forked"] == 0 and x["calls"] == 0
+    assert x["baseline_error_steps"] == 0 and x["baseline_errors"] == 0
+    assert j["exposure"]["remove-add-to-cart"]["forked"] > 0 and j["exposure"]["remove-add-to-cart"]["calls"] > 0
 
     # the no-op edit: nobody is exposed, so every B session is the baseline session relabelled: a pipeline check
     rn = list(read_jsonl(d / "edit-rename-classes.jsonl"))
@@ -74,7 +86,8 @@ def test_tiny_run_end_to_end(tmp_path):
                                {"crowd_id": test2.BASELINE_CROWD, "page_version": "B"}, sample_size=ss, n_boot=100)
     assert r.pipeline_check and r.classification == "pass" and "pipeline check" in r.verdict
 
-    # a second run retries only the unfinished stage; nobody is exposed, so it makes no model call
+    # a second run finds everything finished and makes no model call; it still writes the report
     before = len(llm.calls)
-    again = asyncio.run(test2.run_test2(cfg, backend, log=lambda s: None))
-    assert again.status == "incomplete" and len(llm.calls) == before
+    (d / "report.md").unlink()
+    again = asyncio.run(test2.run_test2(cfg, backend, log=lambda s: None, only=["4c"]))
+    assert again.status == "complete" and len(llm.calls) == before and (d / "report.md").exists()
