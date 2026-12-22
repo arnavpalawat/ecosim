@@ -223,7 +223,25 @@ That the simulator predicts **real** A/B outcomes on real stores. That needs rea
 
 ## 9. Amendments
 
-None yet. Before running:
+### A1 (2026-12-22): after download and verification, before any model run
+
+Based only on descriptive counts of the downloaded data (no model output has been seen):
+- **Users:** the files contain **54** unique users (the card says 51). The split stays random with seed `20261222`:
+  **10 tuning users and the remaining 44 test users**. The uniform sample becomes at most 20 × 44 = 880 steps.
+- **Missing surveys:** 6 of 66 user rows have an empty survey. Those users stay in the split. Their persona is
+  "not available", and they're scored like everyone else. Persona-dependent results are also reported on the users
+  with a survey, as a secondary breakdown.
+- **Observation size:** the median `simplified_html` is about 118,000 characters (roughly 30k tokens), far above the
+  §0 planning figure. The page reader's no-layout mode compresses every OPeRA observation to a **fixed cap of 4,000
+  tokens**, with a documented truncation order, set in 1.3/5.3 **before** the test run. The cap is the same for every
+  model and baseline. Its share of truncated steps is reported.
+- **Test 1 cost fallback** (new, in this order, each step recorded here before running): uniform sample 20 → 15 → 10
+  steps per test user. Then the rare set is capped at 300 steps, chosen at random with the split seed. Then stop and
+  ask the human.
+- **Leave:** the full version has no terminate action. Each session that doesn't end on a purchase click gets a
+  final synthetic `leave` step. That mapping is frozen in 5.2 with the rest.
+
+Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
 - before 5.4's test run, add the frozen prompt and settings commit hash.
 
