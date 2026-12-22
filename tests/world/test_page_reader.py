@@ -1069,16 +1069,30 @@ def test_multi_select_reports_first_selected(env, mode):
     assert by_name(obs, "Colours", "select").value == "Green"
 
 
-def test_static_read_scales_linearly():
+def _big_page(n):
     secs = "".join(
         f"<section><h2>Section {i}</h2><p>{'lorem ipsum ' * 30}{i}</p><a href='/p/{i}'>Link {i}</a>"
-        f"<label for=f{i}>Field {i}</label><input id=f{i}><button>Buy {i}</button></section>" for i in range(4000))
-    html = f"<!doctype html><title>Big</title><body><main>{secs}</main></body>"
-    t = time.perf_counter()
-    obs = read_html(html, url="/big.html")
-    dt = time.perf_counter() - t
+        f"<label for=f{i}>Field {i}</label><input id=f{i}><button>Buy {i}</button></section>" for i in range(n))
+    return f"<!doctype html><title>Big</title><body><main>{secs}</main></body>"
+
+
+def _best_time(html, repeats=3):
+    best = float("inf")
+    for _ in range(repeats):
+        t = time.perf_counter()
+        obs = read_html(html, url="/big.html")
+        best = min(best, time.perf_counter() - t)
+    return best, obs
+
+
+def test_static_read_scales_linearly():
+    """The cap must not be quadratic in page size. Measured as a ratio, so a loaded machine doesn't fail it:
+    4x the sections should take ~4x the time (the old quadratic loops took ~16x)."""
+    t1, _ = _best_time(_big_page(1000))
+    t4, obs = _best_time(_big_page(4000))
     assert obs.truncated and len(obs.sections) == 4000
-    assert dt < 2.0, f"read_html of a 4,000-section page took {dt:.2f}s"
+    assert t4 < 8 * t1, f"1,000 sections {t1:.2f}s, 4,000 sections {t4:.2f}s (ratio {t4 / t1:.1f}, want < 8)"
+    assert t4 < 30, f"read_html of a 4,000-section page took {t4:.2f}s"  # generous absolute backstop
 
 
 def test_live_product_page_read_is_fast(env):
