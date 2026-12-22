@@ -417,7 +417,9 @@ def aa_null_symmetry(records: Iterable[dict], a: Selector = "A", b: Selector = "
     e = effect(ps.pairs, "first_step", 0.95, n_boot, seed)
     ok = ps.n > 0 and p >= 0.05 and not ps.unusable
     verdict = ps.unusable_text if ps.unusable else "no pairs: cannot pass" if ps.n == 0 else (
-        "pass" if ok else "fail (the unedited crowd differs from itself: Phase 4 stops)")
+        ("pass (pipeline check: 0 discordant pairs, the re-run was identical to the baseline; this passes the "
+         "test but says nothing about the shopper's own noise)" if e.n01 + e.n10 == 0 else "pass") if ok
+        else "fail (the unedited crowd differs from itself: Phase 4 stops)")
     return NullSymmetryResult(n=ps.n, n01=e.n01, n10=e.n10, p_value=p if ps.n else None, threshold=0.05,
                               passed=ok, verdict=verdict, effect=e, pairing=ps.counts())
 

@@ -263,3 +263,9 @@ def test_unusable_flows_into_family_aa_invariance_and_go():
     a = [rec(f"q{i}", i, "A") for i in range(50)] + [rec(f"q{i}", 100 + i, "B", error=i < 10) for i in range(50)]
     assert not sc.aa_null_symmetry(a, "A", "B").passed
     assert sc.aa_null_symmetry(a, "A", "B").verdict.startswith("unusable")
+
+
+def test_aa_with_zero_discordant_pairs_passes_but_is_labelled_a_pipeline_check():
+    rs = [rec(f"z{i}", i, v, first=i % 2 == 0, crowd="c1" if v == "A" else "aa") for i in range(40) for v in "AB"]
+    r = sc.aa_null_symmetry(rs, "A", "B")
+    assert r.passed and r.p_value == 1.0 and "pipeline check" in r.verdict
