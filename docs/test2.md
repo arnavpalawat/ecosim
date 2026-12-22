@@ -36,12 +36,18 @@ not a fresh sample. The edit names and roles are read from
 - **Edits:** the seven edits and their page hashes in `edits/manifest.json` (4.1).
 - **Prompt and model:** the prompt by its commit hash (`--prompt-commit`), the model by Test 1's pick (or the documented
   fallback, Qwen3-30B-A3B-Instruct-2507, if Test 1 could not run).
+- **Prompt freeze:** `docs/frozen_prompt.json`, written by `python3 tools/freeze_prompt.py freeze` (the lead, on the
+  integrated `main`). It holds a hash of everything that decides what the model sees: the prompt, state and action
+  files, the page reader, the persona sampler and its tables, the shopper loop, the goals file, and the decoding
+  settings. `run` checks it at start (below).
 
 ## Preconditions (check all before `run`)
 
 1. The model is the one **Test 1 picked** (pre-registration section 0: Test 2 runs once, on the picked model), or the
    documented fallback. `ECOSIM_LLM_MODEL` equals `--model` (the command refuses otherwise).
-2. The shopper prompt is frozen and its commit hash is entered in section 9.
+2. The shopper prompt is frozen (`docs/frozen_prompt.json` is committed), its commit hash is entered in section 9,
+   and `python3 tools/freeze_prompt.py verify` prints `OK`. `run` does this check itself and refuses to start
+   otherwise (see "Prompt freeze check").
 3. The step-cap/scroll-loop problem from the 2.5 smoke run is fixed (it makes every session hit 20 steps: the plan's
    15-step assumption and the 4d warning both depend on it).
 4. A **full suite is green** (`python3 -m pytest`), and `git status` is clean (the report records a dirty tree).
@@ -60,6 +66,7 @@ python3 ecosim_test2.py run --model <model> --prompt-commit <hash> --stages 4a  
 python3 ecosim_test2.py run --model <model> --prompt-commit <hash> --stages 4b
 python3 ecosim_test2.py run --model <model> --prompt-commit <hash> --stages 4c
 python3 ecosim_test2.py run --model <model> --prompt-commit <hash>                  # or all of it at once
+python3 ecosim_test2.py run --model <model> --prompt-commit <hash> --dev --out-dir results/test2-dev   # before the freeze only
 ```
 Running stage by stage lets you look at the baseline (endings, steps, cost per session) before spending on the rest.
 `--stages` is a subset of `baseline,4a,4b,4c,report`, never a reordering: a stage whose predecessor has not finished is
@@ -71,6 +78,32 @@ re-run retries it), `<stage>.spend.json` (the ledger's GPU dollars spent on the 
 `run_log.jsonl` (append-only: one `start` and one `end` line per invocation, with time, arguments, commit, a
 code-only dirty flag, the ledger balance before and after, and a snapshot of every stage's file counts), `report.md`,
 `report.json`.
+
+**Prompt freeze check.** Before any model stage (not for `--stages report`), `run` calls the verification in
+`tools/freeze_prompt.py`:
+
+| `docs/frozen_prompt.json` | Verification | Without `--dev` | With `--dev` |
+|---|---|---|---|
+| exists | passes | runs | runs (a frozen run; `--dev` changes nothing) |
+| exists | fails | **refused** (exit 2), naming each drifted file, function or setting | **refused** the same way |
+| missing | | **refused** (exit 2) | runs as a **dev run** |
+
+A refusal happens before anything is written to `run_log.jsonl` and before any model call. To fix a drift, either
+restore the named file to its frozen content or, if the change is intended, freeze again and record it in section 9
+(a new freeze after a stage has run is a new run: the baseline's identity refuses a changed prompt commit).
+
+A **dev run** is for trying the pipeline before the freeze, never for the registered test:
+
+- its `start` line in `run_log.jsonl` has `"dev": true` and `"prompt_freeze": {"state": "dev"}` (a frozen run records
+  the freeze's commit and content hash there), and the report's invocation table shows `DEV (not frozen)`;
+- every stage any part of which ran in a dev invocation has `"dev": true` in its `.done.json` or `.incomplete.json`.
+  The mark is written before the stage's first session and is kept when the stage is resumed later, also by a
+  frozen run;
+- a report that includes such a stage says **DEV RUN: NOT A PRE-REGISTERED RESULT** in its run status, lists the
+  stages, has `"dev": true` in `report.json`, and its go-criteria line can never say that all criteria pass
+  (`all_pass` is false).
+
+For the registered run, use a fresh `results/test2/` (move a dev run's directory away first).
 
 **Minimum n for 4a (A6).** Null symmetry needs at least 270 of its 300 pairs scored (90%) and determinism at least 45 of
 50 after error pairs are dropped; fewer is "incomplete", not a pass, and go criterion 1 fails on it (so `n > 0` is not
@@ -119,6 +152,9 @@ the baseline stage divided by its sessions (cold starts and idle time included),
 
 | Status / line in the report | Meaning | What to do |
 |---|---|---|
+| `refusing to run: ... differ from the freeze` | A frozen file, function or setting changed since `docs/frozen_prompt.json` was written. Nothing ran. | Restore what the message names, or freeze again and record it in section 9. `--dev` does not get past this. |
+| `refusing to run: docs/frozen_prompt.json not found` | The prompt is not frozen. Nothing ran. | Freeze first. Use `--dev` only for a trial run. |
+| `DEV RUN: NOT A PRE-REGISTERED RESULT` | At least one stage in the report ran without a frozen prompt. | Do not read it as a result. Run the registered test in a fresh output directory after the freeze. |
 | `stopped_4a` | Null symmetry failed or was unusable. The unedited crowd disagrees with itself in one direction, or more than 5% of sessions errored. No edit was run; no A/B result is interpreted. | Read the 4a block and the error counts. Fix the cause (a bug, an unreproducible server); a new run needs a recorded reason. |
 | `needs_amendment` | A stage's worst case does not fit the budget left. | Decide on the fallback; record it in section 9; commit; re-run (finished stages are kept). |
 | `incomplete` | Budget ran out inside a stage. | Decide whether to add budget (only the human can) or report as underpowered. |

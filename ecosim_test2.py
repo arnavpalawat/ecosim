@@ -5,6 +5,9 @@
     ECOSIM_LLM_BASE_URL=... ECOSIM_LLM_MODEL=... ECOSIM_LLM_API_KEY=... \\
     python ecosim_test2.py run --model <model> --prompt-commit <hash>
 
+``run`` refuses to start unless ``tools/freeze_prompt.py verify`` passes against ``docs/frozen_prompt.json``. With no
+freeze record it runs only with ``--dev``: a development run, labelled in the run log and the report, whose report
+never says the go criteria pass. ``--dev`` does not excuse a drifted prompt when the record exists.
 Resumable: a re-run continues where it stopped and never re-runs a finished stage. ``--stages`` runs a subset of
 baseline,4a,4b,4c,report (earlier stages must already be finished). The API key is read from the environment by the
 model client and is never printed.
@@ -21,7 +24,7 @@ from ecosim.evaluation import test2
 
 def _cfg(a, model: str = "unset", prompt_commit: str = "unset") -> test2.Test2Config:
     return test2.Test2Config(model=model, prompt_commit=prompt_commit, out_dir=a.out_dir, concurrency=getattr(a, "concurrency", 32),
-                             steps_per_session=a.steps, usd_per_step=a.usd_per_step)
+                             steps_per_session=a.steps, usd_per_step=a.usd_per_step, dev=getattr(a, "dev", False))
 
 
 def cmd_plan(a) -> int:
@@ -84,6 +87,8 @@ def main(argv=None) -> int:
             sp.add_argument("--prompt-commit", required=True, help="the frozen prompt's commit hash")
             sp.add_argument("--concurrency", type=int, default=32)
             sp.add_argument("--stages", default=None, help="comma list from baseline,4a,4b,4c,report")
+            sp.add_argument("--dev", action="store_true",
+                            help="allow a run with no docs/frozen_prompt.json (labelled dev; its report is never a GO)")
             sp.set_defaults(fn=cmd_run)
     a = p.parse_args(argv)
     return a.fn(a)

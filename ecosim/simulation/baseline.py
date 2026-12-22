@@ -12,6 +12,8 @@ which is exactly what a from-scratch B session with the same seed does, as long 
 Cache identity (``<baseline>.meta.json``, written by ``record_baseline``): store slug + a fingerprint of every page
 of the store + the entry page's ``page_hash`` + model + prompt commit + seed + the session settings. ``compare_edit``
 raises ``BaselineMismatch`` when any of them differs from what it is asked to run now. It never reuses silently.
+``record_baseline(extra_meta={...})`` adds the caller's own fields to that file (Test 2: the goals file's hash and the
+persona seed). They are part of what a RESUME of the recording must match; ``compare_edit`` does not read them.
 
 First exposure on B is found by REPLAYING the baseline's actions on version B (browser only, no model) and reading
 the page before each action. Per baseline session, replay stops at the first step where either
@@ -68,6 +70,8 @@ __all__ = ["BaselineMismatch", "record_baseline", "compare_edit", "identity", "m
 META_SUFFIX = ".meta.json"
 SESSION_KEYS = ("entry_path", "max_steps", "max_tokens", "temperature")
 _DEFAULT_SESSION = {"entry_path": "/index.html", "max_steps": 20, "max_tokens": 700, "temperature": 0.7}
+OWN_META_KEYS = ("store", "store_fingerprint", "entry_page_hash", "model", "prompt_commit", "seed", "variant",
+                 "session", "crowd_id", "persona_ids")   # what record_baseline itself writes: identity() + two
 
 
 class BaselineMismatch(RuntimeError):
@@ -116,12 +120,21 @@ def _check(want: dict, have: dict, what: str) -> None:
 # ---------------------------------------------------------------- recording
 
 async def record_baseline(store, personas, *, llm, crowd_id: str, out_path, model: str, prompt_commit: str,
-                          seed: int = 0, variant: str = "full", session_kwargs: dict | None = None, **crowd_kwargs):
+                          seed: int = 0, variant: str = "full", session_kwargs: dict | None = None,
+                          extra_meta: dict | None = None, **crowd_kwargs):
     """Run every persona on the unedited page (version "A" only) and keep the records plus the identity file.
 
     Re-running with the same arguments resumes (``run_crowd`` skips finished sessions). Re-running with a different
     identity on the same file raises ``BaselineMismatch``. Returns the ``CrowdResult``.
+
+    ``extra_meta``: the caller's own JSON fields, written into the identity file next to the identity. A key that
+    ``record_baseline`` writes itself (``OWN_META_KEYS``) is a ``ValueError``. On resume the file's extra fields
+    must equal ``extra_meta`` exactly (a changed, added or dropped field raises ``BaselineMismatch``).
     """
+    extra = json.loads(json.dumps(extra_meta or {}))        # as it will read back from the file (and JSON-only)
+    clash = sorted(set(extra) & set(OWN_META_KEYS))
+    if clash:
+        raise ValueError(f"extra_meta may not set the baseline's own fields: {clash}")
     _orch.check_run_args(llm, model, prompt_commit, crowd_kwargs.get("allow_dirty", False))
     ident = identity(store, model=model, prompt_commit=prompt_commit, seed=seed, variant=variant,
                      session_kwargs=session_kwargs)
@@ -134,10 +147,17 @@ async def record_baseline(store, personas, *, llm, crowd_id: str, out_path, mode
             raise BaselineMismatch(f"baseline {out_path} is crowd {old.get('crowd_id')!r}, asked for {crowd_id!r}")
         if old.get("persona_ids") is not None and old["persona_ids"] != persona_ids:
             raise BaselineMismatch(f"baseline {out_path} was recorded for a different persona list or order")
+        old_extra = {k: v for k, v in old.items() if k not in OWN_META_KEYS}
+        diffs = [f"{k}: baseline has {old_extra.get(k, '<missing>')!r}, now {extra.get(k, '<missing>')!r}"
+                 for k in sorted(set(old_extra) | set(extra)) if k not in old_extra or k not in extra
+                 or old_extra[k] != extra[k]]
+        if diffs:
+            raise BaselineMismatch(f"baseline {out_path} cannot be resumed, its extra identity fields differ: "
+                                   + "; ".join(diffs))
     else:
         if Path(out_path).exists() and Path(out_path).stat().st_size:
             raise BaselineMismatch(f"{out_path} already has records but no identity file")
-        mp.write_text(json.dumps({**ident, "crowd_id": crowd_id, "persona_ids": persona_ids},
+        mp.write_text(json.dumps({**ident, "crowd_id": crowd_id, "persona_ids": persona_ids, **extra},
                                  indent=2, sort_keys=True) + "\n")
     return await _orch.run_crowd(store, {"A": None}, personas, llm=llm, crowd_id=crowd_id, out_path=out_path,
                                  model=model, prompt_commit=prompt_commit, seed=seed, variant=variant,

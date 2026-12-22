@@ -469,6 +469,29 @@ def test_the_baseline_meta_stores_the_goals_hash_and_seed_and_a_changed_goals_fi
     assert be.calls == []
 
 
+def test_the_live_backend_stamps_the_baseline_through_extra_meta_and_refuses_a_changed_stamp(tmp_path, monkeypatch):
+    """The real backend down to ``baseline.record_baseline`` (crowd runner stubbed: no browser, no model)."""
+    from ecosim.profile.profile_sampler import sample
+    from ecosim.simulation import baseline, orchestrator
+    from ecosim.world.store import load_store
+
+    async def no_crowd(*a, **k):
+        return SimpleNamespace(stopped=None, failed=[], completed=[], skipped=[], usd=0.0, calls=0,
+                               mean_in_flight=0.0, wall_seconds=0.0)
+    monkeypatch.setattr(orchestrator, "run_crowd", no_crowd)
+    monkeypatch.setattr(orchestrator, "check_run_args", lambda *a, **k: None)
+    be = test2.LiveBackend(load_store(test2.STORE_SLUG), None, model="fake-model", prompt_commit="abc1234")
+    ps, path = sample(3, test2.PERSONA_SEED, test2.load_goals()), tmp_path / "baseline.jsonl"
+    stamp = {"goals_sha256": test2.goals_sha256(), "persona_seed": test2.PERSONA_SEED}
+    assert asyncio.run(be.record_baseline(ps, path, "c", stamp=stamp))["failed"] == 0
+    meta = json.loads(baseline.meta_path(path).read_text())
+    assert meta["goals_sha256"] == stamp["goals_sha256"] and meta["persona_seed"] == test2.PERSONA_SEED
+    assert meta["persona_ids"] == [p.persona_id for p in ps] and meta["seed"] == test2.SESSION_SEED
+    asyncio.run(be.record_baseline(ps, path, "c", stamp=stamp))                          # same stamp: resumes
+    with pytest.raises(baseline.BaselineMismatch, match="goals_sha256"):
+        asyncio.run(be.record_baseline(ps, path, "c", stamp={**stamp, "goals_sha256": "sha256:changed"}))
+
+
 def test_a_baseline_without_the_goals_stamp_is_refused(tmp_path):
     run(cfg(tmp_path), Fake(), only=["baseline"])
     mp = outdir(tmp_path) / "baseline.jsonl.meta.json"
@@ -565,3 +588,198 @@ def test_plan_shows_both_reuse_factors_and_what_is_left_for_the_checker():
     assert "reuse 0.5" in txt and "reuse 1" in txt and "left for the checker" in txt
     small = test2.plan_test2(test2.Test2Config(), remaining=by[1.0]["worst"] - 0.5).render()
     assert "DOES NOT FIT" in small and "nothing is left for the checker" in small
+
+
+# ------------------------------------------------------------------------------------------------- the prompt freeze
+
+def frozen_root(tmp_path, freeze=True):
+    """A miniature repo holding every file the freeze tool hashes, and (optionally) a freeze record of it."""
+    fp = test2._freeze_tool()
+    root = tmp_path / "repo"
+    for rel in fp.FILES + ["ecosim/profile/priors/a.json"]:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(f"# {rel}\n")
+    src = {"ecosim/evaluation/opera_replay.py": "MAX_TOKENS = 700\nDECODE_SEED = 1\ndef prepare_step(x):\n    return 1\n"
+                                                "def _prompt_history(x):\n    return 2\ndef call_step(x):\n    return 3\n",
+           "ecosim/profile/opera_adapter.py": "CAP_TOKENS = 8000\n",
+           "ecosim/simulation/baseline.py": '_DEFAULT_SESSION = {"max_tokens": 700, "temperature": 0.7}\n',
+           "ecosim/infrastructure/llm_client.py": "class Client:\n    def complete(self):\n        return 1\n"}
+    for rel, text in src.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    (root / "docs").mkdir()
+    if freeze:
+        c = fp.compute(root)
+        (root / fp.FROZEN_PATH).write_text(json.dumps({"commit": "f" * 40, "content_hash": fp.content_hash(c), **c}))
+    return root
+
+
+def test_a_matching_freeze_is_accepted_and_reported_with_or_without_dev(tmp_path):
+    root = frozen_root(tmp_path)
+    for dev in (False, True):                                                  # --dev does not turn a frozen run dev
+        got = test2.check_prompt_freeze(dev, root=root)
+        assert got["state"] == "frozen" and got["commit"] == "f" * 40 and len(got["content_hash"]) == 64
+
+
+@pytest.mark.parametrize("dev", [False, True])
+@pytest.mark.parametrize("rel, change, named", [
+    ("ecosim/cognition/prompts.py", lambda s: s + "drift\n", "file ecosim/cognition/prompts.py: changed"),
+    ("stores/tamsin-hollow/goals.json", lambda s: s + "drift\n", "stores/tamsin-hollow/goals.json"),
+    ("ecosim/simulation/baseline.py", lambda s: s.replace("0.7", "0.9"), "_DEFAULT_SESSION"),
+    ("ecosim/evaluation/opera_replay.py", lambda s: s.replace("return 3", "return 4"), "call_step")])
+def test_a_drifted_prompt_is_refused_naming_what_drifted_even_with_dev(tmp_path, dev, rel, change, named):
+    root = frozen_root(tmp_path)
+    (root / rel).write_text(change((root / rel).read_text()))
+    with pytest.raises(test2.Test2Error, match="differ from the freeze") as e:
+        test2.check_prompt_freeze(dev, root=root)
+    assert named in str(e.value)
+
+
+def test_no_freeze_record_is_refused_unless_dev(tmp_path):
+    root = frozen_root(tmp_path, freeze=False)
+    with pytest.raises(test2.Test2Error, match="not frozen.*--dev"):
+        test2.check_prompt_freeze(False, root=root)
+    assert test2.check_prompt_freeze(True, root=root)["state"] == "dev"
+
+
+def test_an_unreadable_freeze_record_is_refused_not_treated_as_missing(tmp_path):
+    root = frozen_root(tmp_path)
+    (root / "docs" / "frozen_prompt.json").write_text("{not json")
+    with pytest.raises(test2.Test2Error, match="cannot verify"):
+        test2.check_prompt_freeze(True, root=root)
+
+
+def test_the_live_backend_runs_the_freeze_check_and_the_fake_has_none(monkeypatch):
+    seen = []
+    monkeypatch.setattr(test2, "check_prompt_freeze", lambda dev=False: seen.append(dev) or {"state": "frozen"})
+    be = test2.LiveBackend(None, None, model="m", prompt_commit="c")
+    assert be.prompt_freeze(True) == {"state": "frozen"} and seen == [True]
+    assert not hasattr(Fake(), "prompt_freeze")
+
+
+def with_freeze(be, result):
+    """Give a fake the real backend's start-up check; ``result`` is what it returns, or the error it raises."""
+    be.freeze_calls = []
+
+    def prompt_freeze(dev=False):
+        be.freeze_calls.append(dev)
+        if isinstance(result, Exception):
+            raise result
+        if result["state"] == "dev" and not dev:
+            raise test2.Test2Error("not frozen")
+        return result
+    be.prompt_freeze = prompt_freeze
+    return be
+
+
+def test_a_failed_freeze_check_stops_the_run_before_any_session_or_log_line(tmp_path):
+    be = with_freeze(Fake(), test2.Test2Error("the prompt or its settings differ from the freeze; prompts.py"))
+    with pytest.raises(test2.Test2Error, match="prompts.py"):
+        run(cfg(tmp_path), be)
+    assert be.calls == [] and not (outdir(tmp_path) / "run_log.jsonl").exists()
+    be = with_freeze(Fake(), {"state": "dev", "why": "no record"})              # no record, and no --dev
+    with pytest.raises(test2.Test2Error, match="not frozen"):
+        run(cfg(tmp_path), be)
+    assert be.calls == [] and be.freeze_calls == [False]
+
+
+def test_a_frozen_run_logs_the_freeze_and_is_not_dev(tmp_path):
+    be = with_freeze(Fake(), {"state": "frozen", "commit": "f" * 40, "content_hash": "ab" * 32})
+    out = run(cfg(tmp_path), be)
+    d = outdir(tmp_path)
+    st = test2.read_run_log(d)[0]
+    assert out.status == "complete" and st["dev"] is False and st["prompt_freeze"]["content_hash"] == "ab" * 32
+    j = json.loads((d / "report.json").read_text())
+    assert j["dev"] is False and j["dev_stages"] == [] and "dev" not in json.loads((d / "baseline.done.json").read_text())
+    md = (d / "report.md").read_text()
+    assert test2.DEV_LABEL not in md and "frozen `abababababababab`" in md
+    run(cfg(tmp_path), be, only=["report"])                                     # a report-only run makes no model call
+    assert len(be.freeze_calls) == 1
+
+
+def all_pass(monkeypatch):
+    monkeypatch.setattr(scorer, "go_no_go", lambda r, **k: scorer.GoReport(
+        criteria=[scorer.Criterion(i, f"c{i}", True, "ok") for i in range(1, 6)], overall="all five criteria pass",
+        all_pass=True))
+
+
+def test_a_dev_run_is_labelled_in_the_log_the_markers_and_the_report_and_can_never_be_a_go(tmp_path, monkeypatch):
+    all_pass(monkeypatch)                                                       # every criterion passes on the numbers
+    run(cfg(tmp_path), Fake())
+    j = json.loads((outdir(tmp_path) / "report.json").read_text())
+    assert j["scorer"]["results"]["go"]["all_pass"] is True                     # the control: a non-dev run can pass
+    assert "Overall: all five criteria pass" in (outdir(tmp_path) / "report.md").read_text()
+
+    c = cfg(tmp_path / "dev", dev=True)
+    msgs = []
+    be = with_freeze(Fake(), {"state": "dev", "why": "no docs/frozen_prompt.json"})
+    out = asyncio.run(test2.run_test2(c, be, log=msgs.append))
+    d = Path(c.out_dir)
+    assert out.status == "complete" and be.freeze_calls == [True] and any(test2.DEV_LABEL in m for m in msgs)
+    st = test2.read_run_log(d)[0]
+    assert st["dev"] is True and st["prompt_freeze"]["state"] == "dev" and st["args"]["dev"] is True
+    stages = [s for s, *_ in test2._stage_list(c)]
+    assert all(json.loads((d / (s.replace(":", "-") + ".done.json")).read_text())["dev"] is True for s in stages)
+    assert not list(d.glob("*.incomplete.json"))
+    j = json.loads((d / "report.json").read_text())
+    go = j["scorer"]["results"]["go"]
+    assert j["dev"] is True and j["dev_stages"] == stages and j["provenance"]["dev_stages"] == stages
+    assert go["all_pass"] is False and "all five criteria pass" not in go["overall"] and "DEV RUN" in go["overall"]
+    md = (d / "report.md").read_text()
+    assert test2.DEV_LABEL in md and "all five criteria pass" not in md and "DEV (not frozen)" in md
+    assert "No go call can be made from a dev run" in md
+
+
+def test_one_dev_stage_taints_a_report_finished_by_a_frozen_run_even_when_the_dev_stage_was_cut_short(
+        tmp_path, monkeypatch):
+    all_pass(monkeypatch)
+    dev = with_freeze(Fake(fail_ids={"s20261222-p00007"}), {"state": "dev", "why": "no record"})
+    out = run(cfg(tmp_path, dev=True), dev)
+    d = outdir(tmp_path)
+    inc = json.loads((d / "baseline.incomplete.json").read_text())
+    assert out.status == "incomplete" and inc["dev"] is True and inc["failed"] == 1
+    assert test2.DEV_LABEL in (d / "report.md").read_text()
+    frozen = with_freeze(Fake(), {"state": "frozen", "commit": "f" * 40, "content_hash": "ab" * 32})
+    out = run(cfg(tmp_path), frozen)                                            # the freeze arrives; the run resumes
+    assert out.status == "complete"
+    assert json.loads((d / "baseline.done.json").read_text())["dev"] is True    # sticky: part of it ran unfrozen
+    assert "dev" not in json.loads((d / "determinism.done.json").read_text())
+    j = json.loads((d / "report.json").read_text())
+    assert j["dev_stages"] == ["baseline"] and j["scorer"]["results"]["go"]["all_pass"] is False
+    assert [e["dev"] for e in test2.read_run_log(d) if e["event"] == "start"] == [True, False]
+    assert "all five criteria pass" not in (d / "report.md").read_text()
+
+
+def test_a_dev_stage_is_marked_before_its_first_session_so_a_killed_one_stays_marked(tmp_path):
+    class Killed(Fake):
+        async def record_baseline(self, personas, out_path, crowd_id, stamp=None):
+            assert json.loads((outdir(tmp_path) / "baseline.incomplete.json").read_text())["dev"] is True
+            raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        run(cfg(tmp_path, dev=True), with_freeze(Killed(), {"state": "dev", "why": "no record"}))
+    assert json.loads((outdir(tmp_path) / "baseline.incomplete.json").read_text())["dev"] is True
+    run(cfg(tmp_path), with_freeze(Fake(), {"state": "frozen", "commit": "f" * 40, "content_hash": "ab" * 32}),
+        only=["baseline"])
+    assert json.loads((outdir(tmp_path) / "baseline.done.json").read_text())["dev"] is True
+
+
+def test_the_cli_passes_dev_through_and_a_refusal_exits_2(tmp_path, monkeypatch, capsys):
+    import ecosim_test2
+    from ecosim.infrastructure import llm_client, spend
+    from ecosim.world import store as store_mod
+    monkeypatch.setattr(llm_client.Config, "from_env", classmethod(lambda cls: SimpleNamespace(model="m")))
+    monkeypatch.setattr(llm_client, "Client", lambda c: None)
+    monkeypatch.setattr(spend, "Meter", lambda: None)
+    monkeypatch.setattr(store_mod, "load_store", lambda slug: None)
+    seen = []
+
+    async def fake_run(c, backend, **kw):
+        seen.append(c.dev)
+        assert isinstance(backend, test2.LiveBackend)
+        if not c.dev:
+            raise test2.Test2Error("docs/frozen_prompt.json not found: the prompt is not frozen")
+        return test2.Test2Outcome("partial", "ok", [])
+    monkeypatch.setattr(test2, "run_test2", fake_run)
+    base = ["run", "--prompt-commit", "abc1234", "--out-dir", str(tmp_path / "o")]
+    assert ecosim_test2.main(base) == 2 and "refusing to run" in capsys.readouterr().err
+    assert ecosim_test2.main(base + ["--dev"]) == 0 and seen == [False, True]
