@@ -1,4 +1,4 @@
-"""Tests for ecosim.browser (micro-phase 1.2). Needs Playwright + Chromium from the shared venv."""
+"""Tests for ecosim.world.browser (micro-phase 1.2). Needs Playwright + Chromium from the shared venv."""
 
 import asyncio
 import os
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("playwright")
-from ecosim.browser import Browser  # noqa: E402
+from ecosim.world.browser import Browser  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures" / "browser"
 

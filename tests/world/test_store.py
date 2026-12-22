@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-from ecosim.stores import (FactsError, STORES_DIR, all_urls, check_facts, load_store, matches, serve, validate)
+from ecosim.world.store import (FactsError, STORES_DIR, all_urls, check_facts, load_store, matches, serve, validate)
 
 SLUG = "tamsin-hollow"
 
