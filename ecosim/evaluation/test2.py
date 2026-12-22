@@ -48,11 +48,9 @@ Design rules (the tests pin them down):
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import hashlib
 import importlib.util
-import io
 import json
 import subprocess
 import sys
@@ -458,19 +456,16 @@ def check_prompt_freeze(dev: bool = False, root: Optional[Path] = None) -> dict:
                              "(python3 tools/freeze_prompt.py freeze), or pass --dev for a development run "
                              "(labelled in the run log and the report; its report can never say the go criteria pass)")
         return {"state": "dev", "why": f"no {fp.FROZEN_PATH}"}
-    out, err = io.StringIO(), io.StringIO()
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = fp.cmd_verify(root)
-        rec = json.loads(path.read_text())
-        frozen = {"state": "frozen", "commit": rec["commit"], "content_hash": rec["content_hash"]}
+        rec = fp.load_record(root)
+        drift = fp.verify(root)
     except (fp.FreezeError, ValueError, KeyError, TypeError, OSError) as e:
         raise Test2Error(f"cannot verify the prompt freeze ({fp.FROZEN_PATH}): {type(e).__name__}: {e}; "
                          "refusing to run") from None
-    if rc != 0:
-        raise Test2Error("the prompt or its settings differ from the freeze; refusing to run. "
-                         + " ".join(err.getvalue().split()))
-    return frozen
+    if drift:
+        raise Test2Error(f"the prompt or its settings differ from the freeze (commit {rec['commit'][:12]}); "
+                         "refusing to run. " + "; ".join(drift))
+    return {"state": "frozen", "commit": rec["commit"], "content_hash": rec["content_hash"]}
 
 
 def goals_sha256() -> str:
