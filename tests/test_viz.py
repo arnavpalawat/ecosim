@@ -887,3 +887,92 @@ def test_cli_serve_port_in_use_is_one_line(monkeypatch, capsys):
     monkeypatch.setattr(cli.server, "main", boom)
     assert cli.main(["serve", "--data", "x"]) == 1
     assert "cannot serve" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- 1.3 reader adapter (shapes from docs/reader.md §2)
+
+def reader_obs(mode="layout"):
+    """An Observation.to_dict() as docs/reader.md describes it: a header with a nested nav, then two sections."""
+    lay = mode == "layout"
+    sec = lambda sid, heading, top, bottom, els: {  # noqa: E731
+        "id": sid, "heading": heading, "level": 2 if heading else 0, "text": "", "element_ids": els,
+        "y_top": top if lay else None, "y_bottom": bottom if lay else None,
+        "in_view": (top < 800) if lay else None, "position": ("in_view" if top < 800 else "below") if lay else None}
+    el = lambda eid, sid, role, name, box, value=None: {  # noqa: E731
+        "id": eid, "section_id": sid, "role": role, "name": name, "value": value,
+        "options": ["12 x 16 in", "18 x 24 in"] if role == "select" else None, "href": None, "disabled": False,
+        "in_view": True if lay else None, "size": "medium" if lay else None, "low_contrast": False if lay else None,
+        "y": box[1] if lay else None, "box": list(box) if lay else None}
+    return {
+        "url": "/products/dune-gradient-print.html", "title": "Dune Gradient Print", "mode": mode,
+        "sections": [sec("s-00000001", "", 0, 90, ["e-00000001"]),
+                     sec("s-00000002", "", 20, 70, ["e-00000002"]),          # nav nested in the header
+                     sec("s-00000003", "Dune Gradient Print", 90, 900, ["e-00000003", "e-00000004"]),
+                     sec("s-00000004", "Shipping", 900, 1400, [])],
+        "elements": [el("e-00000001", "s-00000001", "link", "Tamsin Hollow", (24, 30, 160, 30)),
+                     el("e-00000002", "s-00000002", "link", "Wall art", (900, 32, 80, 24)),
+                     el("e-00000003", "s-00000003", "select", "Size", (640, 400, 300, 44), value="12 x 16 in"),
+                     el("e-00000004", "s-00000003", "button", "Add to cart", (640, 470, 300, 52))],
+        "viewport": {"width": 1280, "height": 800, "scroll_y": 0, "page_height": 1400, "scrolled_pct": 0} if lay else None,
+        "text": "PAGE: …", "token_estimate": 2, "truncated": False, "omitted_chars": 0, "obs_hash": "sha256:0123456789abcdef"}
+
+
+def test_reader_layout_maps_to_a_valid_page():
+    from ecosim.visualization.from_reader import page_from_observation
+    pg = page_from_observation(reader_obs(), page_hash="sha256:page-a")
+    assert [s["name"] for s in pg["sections"]] == ["s-00000001", "s-00000002", "s-00000003", "s-00000004"]
+    hdr, nav, main, ship = pg["sections"]
+    assert (hdr["y"], hdr["height"], nav["y"], nav["height"]) == (0, 90, 20, 50)
+    assert "label" not in hdr and main["label"] == "Dune Gradient Print"
+    sel, btn = main["elements"]
+    assert sel == {"id": "e-00000003", "role": "select", "text": "Size: 12 x 16 in", "changed": False,
+                   "box": {"x": 640, "y": 400, "w": 300, "h": 44}}
+    assert btn["text"] == "Add to cart" and ship["elements"] == []
+    assert pg["height"] == 1400 and "width" not in pg      # 1280 is the default, so it is left out
+    doc = {"schema_version": schema.SCHEMA_VERSION, "store": "tamsin-hollow",
+           "viewport": {"width": 1280, "height": 800}, "pages": {"A": pg}}
+    assert schema.check_pages(doc) == []
+
+
+def test_reader_changed_ids_and_edit_are_carried():
+    from ecosim.visualization.from_reader import page_from_observation
+    pg = page_from_observation(reader_obs(), page_hash="sha256:page-b", edit="price-above-fold",
+                               changed_ids=["e-00000004"])
+    assert pg["edit"] == "price-above-fold" and pg["changed_ids"] == ["e-00000004"]
+    changed = {e["id"]: e["changed"] for s in pg["sections"] for e in s["elements"]}
+    assert changed == {"e-00000001": False, "e-00000002": False, "e-00000003": False, "e-00000004": True}
+
+
+def test_reader_static_mode_is_refused():
+    from ecosim.visualization.from_reader import page_from_observation
+    with pytest.raises(ValueError, match="layout-mode"):
+        page_from_observation(reader_obs("static"), page_hash="sha256:x")
+
+
+def test_reader_accepts_an_object_with_to_dict_and_skips_flat_sections():
+    from ecosim.visualization.from_reader import page_from_observation
+    d = reader_obs()
+    d["sections"].append({**d["sections"][-1], "id": "s-00000005", "y_top": 1400, "y_bottom": 1400})
+
+    class Obs:
+        def to_dict(self):
+            return d
+
+    pg = page_from_observation(Obs(), page_hash="sha256:x")
+    assert "s-00000005" not in [s["name"] for s in pg["sections"]]
+    with pytest.raises(ValueError):
+        page_from_observation(object(), page_hash="sha256:x")
+
+
+def test_session_using_reader_ids_validates_against_the_adapted_page():
+    from ecosim.visualization.from_reader import page_from_observation
+    pg = page_from_observation(reader_obs(), page_hash="sha256:page-a")
+    pages = {"schema_version": schema.SCHEMA_VERSION, "store": "tamsin-hollow",
+             "viewport": {"width": 1280, "height": 800}, "pages": {"A": pg}}
+    rec = records.SessionRecorder(session_id="c/p1/A", store="tamsin-hollow", page_version="A",
+                                  page_hash="sha256:page-a", seed=1, persona={"persona_id": "p1"})
+    state = {"stage": "decide", "beliefs": [], "doubts": [], "intention": "Buy it."}
+    rec.step(section="s-00000003", state=state, action={"type": "select_option", "id": "e-00000003", "value": "12 x 16 in"})
+    rec.step(section="s-00000003", state=state, action={"type": "click", "id": "e-00000004"})
+    errors, warnings = schema.check_bundle([rec.finish("add_to_cart")], pages)
+    assert errors == [] and warnings == []

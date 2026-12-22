@@ -1,7 +1,8 @@
-"""Build the mock viewer data (sessions.jsonl lines and pages.json). Stdlib only.
+"""Build viewer data: page layouts (pages.json) and mock session records (sessions.jsonl). Stdlib only.
 
-For mock data only. Real session logs have one producer, 2.4's episode logger; the viewer only reads and
-validates them (decision 0015). Remove this module once 2.4 exists. Everything built here is checked against
+page_layout and pages_doc build layouts for real pages too (see from_reader.py). SessionRecorder is for mock data
+only: real session logs have one producer, 2.4's episode logger, and the viewer only reads and validates them
+(decision 0015). Remove SessionRecorder once 2.4 exists. Everything built here is checked against
 ecosim.visualization.schema, the same rules real logs must pass.
 """
 
