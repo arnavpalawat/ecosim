@@ -27,11 +27,16 @@ transition (and disables smooth scrolling and the caret).
 
 Network lockdown (a safety requirement: a simulated shopper must never reach a real business)
 ---------------------------------------------------------------------------------------------
-Three layers. (1) A context-level route aborts every http(s)/ws(s) request whose host is not allow-listed and
-records its URL in ``blocked_requests``. (2) WebSockets are intercepted with ``route_web_socket`` and refused
-(allowed hosts are proxied through). (3) Chromium itself is started with a host-resolver rule that makes every
-name except the allow-listed hosts (and localhost) unresolvable, so a request that somehow skipped the route
-still cannot leave the machine. ``data:``, ``blob:`` and ``about:`` URLs never touch the network and pass.
+Defence in depth. (1) A context-level route aborts every http(s) request whose host is not allow-listed and
+records its URL in ``blocked_requests`` (it does not see redirect targets, workers or fetchLater). (2) WebSockets
+are intercepted with ``route_web_socket`` and refused. (3) The network stack itself: every context uses a dead
+proxy (``http://127.0.0.1:1``) whose bypass list is exactly the allowed host:port entries, with loopback bypass
+removed by Playwright, so anything else (redirects to off-list hosts, IP literals, SharedWorker/worker sockets,
+other loopback ports) fails to connect. Hostnames other than the allow-list and localhost also fail to resolve.
+(4) The init script removes ``RTCPeerConnection``, ``fetchLater`` and ``SharedWorker``, and Chromium runs with
+``disable_non_proxied_udp`` WebRTC policy. Loopback allow entries must be ``host:port`` (a bare ``127.0.0.1`` is
+rejected with ValueError so one port can't open every local port). ``data:``, ``blob:`` and ``about:`` pass.
+Layers 3 and 4 block silently: blocked_requests only lists what layers 1 and 2 saw.
 
 Determinism guarantees
 ----------------------
@@ -72,6 +77,7 @@ TIMEZONE = "UTC"
 DEFAULT_SEED = 0
 DEFAULT_FIXED_TIME = "2026-01-01T00:00:00Z"
 DEFAULT_SETTLE_TIMEOUT = 10.0
+DEAD_PROXY = "http://127.0.0.1:1"
 
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOCAL_SCHEMES = ("data", "blob", "about")
@@ -86,6 +92,9 @@ _SEED_SCRIPT = """
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+  for (const k of ["RTCPeerConnection", "webkitRTCPeerConnection", "fetchLater", "SharedWorker"]) {
+    try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch (e) {}
+  }
   Math.random = next;
   try {
     const c = self.crypto;
@@ -126,12 +135,24 @@ def _norm_host(scheme: str, hostname: str | None, port: int | None) -> tuple[str
     return (hostname or "").lower(), port if port is not None else _DEFAULT_PORTS.get(scheme)
 
 
+def _is_loopback(host: str) -> bool:
+    return host == "localhost" or host.startswith("127.") or host in ("::1", "[::1]", "0.0.0.0")
+
+
+def _bypass_list(allowed: set[tuple[str, int | None]]) -> str:
+    """Proxy bypass list: exactly the allowed hosts (host:port when a port is known)."""
+    return ",".join(sorted(f"[{h}]:{p}" if ":" in h and p else f"{h}:{p}" if p else h for h, p in allowed))
+
+
 def _parse_allow(entry: str) -> tuple[str, int | None]:
     """'host' -> (host, None) meaning any port; 'host:port' -> (host, port)."""
     parts = urlsplit("//" + entry.strip())
     if not parts.hostname:
         raise ValueError(f"bad allow_hosts entry: {entry!r}")
-    return parts.hostname.lower(), parts.port
+    host = parts.hostname.lower()
+    if parts.port is None and _is_loopback(host):
+        raise ValueError(f"loopback allow_hosts entry needs an explicit port (host:port): {entry!r}")
+    return host, parts.port
 
 
 class PageHandle:
@@ -194,10 +215,10 @@ class PageHandle:
 
     async def close(self) -> None:
         if not self._closed:
+            await self._context.close()
             self._closed = True
             if self._on_close:
                 self._on_close(self)
-            await self._context.close()
 
     async def __aenter__(self) -> "PageHandle":
         return self
@@ -230,11 +251,19 @@ class Browser:
     async def __aenter__(self) -> "Browser":
         self._pw = await async_playwright().start()
         try:
-            # Layer 3: every name except the allow-list (and localhost) fails to resolve.
+            # Layer 3a: every name except the allow-list (and localhost) fails to resolve.
             hosts = ["localhost", "127.0.0.1", "[::1]"] + [h for h, _ in (self._allow or [])]
             rules = "MAP * ~NOTFOUND, " + ", ".join(f"EXCLUDE {h}" for h in dict.fromkeys(hosts))
+            # Layer 3b: a dead proxy is set per context (see open_page); the allow-list is its bypass list,
+            # so every other host:port (IP literals, loopback ports, workers, redirects) hits a dead end.
             self._browser = await self._pw.chromium.launch(
-                headless=self._headless, args=[f"--host-resolver-rules={rules}"]
+                headless=self._headless,
+                proxy={"server": "per-context"},
+                args=[
+                    f"--host-resolver-rules={rules}",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+                ],
             )
         except BaseException:
             await self._pw.stop()
@@ -264,6 +293,7 @@ class Browser:
         context = await self._browser.new_context(
             viewport=dict(VIEWPORT),
             screen=dict(VIEWPORT),
+            proxy={"server": DEAD_PROXY, "bypass": _bypass_list(allowed)},
             device_scale_factor=1,
             locale=LOCALE,
             timezone_id=TIMEZONE,

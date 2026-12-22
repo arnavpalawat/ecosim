@@ -21,6 +21,13 @@ class _Static(BaseHTTPRequestHandler):
     outside = ("", 0)
 
     def do_GET(self):
+        if self.path.split("?")[0] in ("/r301", "/r302"):
+            host, port = self.outside
+            self.send_response(int(self.path[2:5]))
+            self.send_header("Location", f"http://{host}:{port}/redirected")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         name = self.path.split("?")[0].lstrip("/") or "simple.html"
         f = FIXTURES / name
         if not f.is_file():
@@ -208,3 +215,101 @@ def test_50_concurrent_contexts(store, capsys):
     assert len(set(snaps)) == 1  # 50 isolated contexts, same deterministic DOM
     with capsys.disabled():
         print(f"\n[1.2] peak RSS of browser process tree, 50 concurrent contexts: {peak / 1024:.0f} MiB")
+
+
+# ---- regression tests for leaks found in review: every one asserts 0 hits on an off-list server ----
+
+def _udp_listener():
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    s.setblocking(False)
+    return s
+
+
+def _off(outside):
+    host, port, hits = outside
+    hits.clear()
+    return f"http://{host}:{port}", hits
+
+
+def test_leak_redirects_blocked(store, outside):
+    off, hits = _off(outside)
+
+    async def go():
+        async with Browser(allow_hosts=[store]) as b:
+            p = await b.open_page(f"http://{store}/simple.html")
+            res = await p.evaluate("async () => { try { const r = await fetch('/r302'); return r.status } catch (e) { return 'err' } }")
+            try:
+                await b.open_page(f"http://{store}/r301")
+            except Exception:
+                pass
+            return res
+
+    assert run(go()) == "err"
+    assert hits == []
+
+
+def test_leak_workers_and_fetchlater_blocked(store, outside):
+    off, hits = _off(outside)
+    host, port, _ = outside
+
+    async def go():
+        async with Browser(allow_hosts=[store]) as b:
+            p = await b.open_page(f"http://{store}/simple.html")
+            return await p.evaluate("""async (o) => {
+              const out = {};
+              out.types = [typeof SharedWorker, typeof fetchLater, typeof RTCPeerConnection, typeof webkitRTCPeerConnection];
+              const src = `fetch(${JSON.stringify(o.http + '/w')}).catch(()=>{});
+                try { new WebSocket(${JSON.stringify(o.ws)}) } catch (e) {}`;
+              const w = new Worker(URL.createObjectURL(new Blob([src])));
+              await new Promise(r => setTimeout(r, 800));
+              return out;
+            }""", {"http": f"http://{host}:{port}", "ws": f"ws://{host}:{port}/ws"})
+
+    out = run(go())
+    assert out["types"] == ["undefined"] * 4
+    assert hits == []
+
+
+def test_leak_webrtc_no_udp(store):
+    sock = _udp_listener()
+    port = sock.getsockname()[1]
+
+    async def go():
+        async with Browser(allow_hosts=[store]) as b:
+            p = await b.open_page(f"http://{store}/simple.html")
+            await p.evaluate("""async (port) => {
+              try { const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:127.0.0.1:' + port}]});
+                    pc.createDataChannel('x'); await pc.setLocalDescription(await pc.createOffer()); } catch (e) {}
+              await new Promise(r => setTimeout(r, 1000));
+            }""", port)
+
+    run(go())
+    with pytest.raises(BlockingIOError):
+        sock.recvfrom(100)
+    sock.close()
+
+
+def test_network_stack_blocks_even_without_route_layer(store, outside):
+    """Layer 3 alone: drop the route handlers and an off-list loopback port still can't be reached."""
+    off, hits = _off(outside)
+
+    async def go():
+        async with Browser(allow_hosts=[store]) as b:
+            p = await b.open_page(f"http://{store}/simple.html")
+            await p._context.unroute_all()
+            await p._context.unroute_web_socket_all() if hasattr(p._context, "unroute_web_socket_all") else None
+            return await p.evaluate(
+                "async (u) => { try { await fetch(u, {mode: 'no-cors'}); return 'ok' } catch (e) { return 'err' } }",
+                off + "/direct",
+            )
+
+    assert run(go()) == "err"
+    assert hits == []
+
+
+def test_bare_loopback_entry_rejected():
+    for entry in ("127.0.0.1", "localhost", "[::1]"):
+        with pytest.raises(ValueError):
+            Browser(allow_hosts=[entry])
