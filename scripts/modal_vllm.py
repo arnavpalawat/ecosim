@@ -12,8 +12,8 @@ How the human deploys it (after G2), from the repo root with the venv that has m
   2. ``modal token new`` (once; authenticates the CLI).
   3. Create the API-key secret (pick any long random string; it is never stored in this repo):
        modal secret create ecosim-vllm-key ECOSIM_VLLM_API_KEY=<random-string>
-  4. ``modal run deploy/modal_vllm.py::download_weights`` (CPU only, ~31 GB into a Volume), then
-     ``modal deploy deploy/modal_vllm.py`` (prints the URL)
+  4. ``modal run scripts/modal_vllm.py::download_weights`` (CPU only, ~31 GB into a Volume), then
+     ``python -m modal deploy scripts/modal_vllm.py`` (prints the URL)
   5. Export for the client:
        export ECOSIM_LLM_BASE_URL=https://<workspace>--ecosim-vllm-serve.modal.run/v1   # URL from step 4, plus /v1
        export ECOSIM_LLM_MODEL=Qwen/Qwen3-30B-A3B-Instruct-2507-FP8
@@ -23,7 +23,7 @@ How the human deploys it (after G2), from the repo root with the venv that has m
 Spend limit (Modal docs, https://modal.com/docs/guide/budgets): Workspace Owners/Managers set the "Workspace budget"
 (a monthly usage ceiling) and the spend limit (monthly cap on out-of-pocket charges after credits) at
 https://modal.com/settings/usage. When the limit is reached Modal stops workloads. This is a monthly, workspace-wide
-cap; the per-allocation $20 cap is enforced separately in code by ``ecosim/spend.py``.
+cap; the per-allocation $20 cap is enforced separately in code by ``ecosim/infrastructure/spend.py``.
 
 Overrides at deploy time (env vars read when this file is imported by ``modal deploy``):
   ECOSIM_VLLM_GPU (default "H100"; try "L40S" or "A100-80GB"), ECOSIM_VLLM_MODEL, ECOSIM_VLLM_MAX_LEN (default 16384),
@@ -60,7 +60,7 @@ app = modal.App(APP_NAME)
 
 @app.function(image=image, volumes={"/hf-cache": hf_cache}, timeout=60 * 60)  # CPU-only: no GPU seconds for the ~31 GB
 def download_weights():
-    """Run once before the first request: ``modal run deploy/modal_vllm.py::download_weights``."""
+    """Run once before the first request: ``modal run scripts/modal_vllm.py::download_weights``."""
     from huggingface_hub import snapshot_download
 
     snapshot_download(MODEL)
@@ -80,7 +80,7 @@ def vllm_source() -> str:
 
 @app.local_entrypoint()
 def check_flags():
-    """``modal run deploy/modal_vllm.py`` prints which of the names we rely on this vLLM version's sources contain."""
+    """``modal run scripts/modal_vllm.py`` prints which of the names we rely on this vLLM version's sources contain."""
     names = set(vllm_source.remote().split())
     for f in ("enable_prefix_caching", "enable_prompt_tokens_details", "max_num_seqs", "served_model_name",
               "api_key", "structured_outputs_config", "--max-model-len", "--gpu-memory-utilization"):

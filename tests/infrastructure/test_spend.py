@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from ecosim.llm import Usage
-from ecosim.spend import ALLOCATIONS, BudgetExceeded, Meter, Prices, default_ledger_path
+from ecosim.infrastructure.llm_client import Usage
+from ecosim.infrastructure.spend import ALLOCATIONS, BudgetExceeded, Meter, Prices, default_ledger_path
 
 P = Prices(prompt_per_m=1.0, cached_per_m=0.1, completion_per_m=2.0, gpu_usd_per_hour=3.6)
 

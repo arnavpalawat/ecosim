@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from ecosim.llm import Client, Config, LLMConfigError, LLMOutputError, LLMRequestError, Usage, validate
+from ecosim.infrastructure.llm_client import Client, Config, LLMConfigError, LLMOutputError, LLMRequestError, Usage, validate
 
 SCHEMA = {"type": "object", "required": ["action", "n"],
           "properties": {"action": {"type": "string", "enum": ["click", "leave"]}, "n": {"type": "integer"}}}
@@ -153,7 +153,7 @@ def test_validate_nested():
 
 
 def test_meter_integration(fake, tmp_path):
-    from ecosim.spend import BudgetExceeded, Meter
+    from ecosim.infrastructure.spend import BudgetExceeded, Meter
     m = Meter(tmp_path / "l.jsonl")
     f = fake()
     client(f).complete([{"role": "user", "content": "hi"}], SCHEMA, max_tokens=50, meter=m, allocation="test1-dev")
