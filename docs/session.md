@@ -1,0 +1,119 @@
+# Running shoppers: the session loop and the crowd runner (micro-phases 2.5 and 3.1)
+
+How one simulated shopper shops a store from start to finish (2.5), and how a crowd of them runs in parallel on page
+versions A and B (3.1). Depends on: 1.2 browser, 1.3 reader, 1.4 actions, 1.6 variants, 2.1 LLM client and budget
+meter, 2.2 personas, 2.3 shopper step, 2.4 logs. The two halves meet at one function, `run_session`, so they can be
+built in parallel.
+
+## 1. The session loop (2.5): `ecosim/policy/llm_policy.py`
+
+```python
+@dataclass(frozen=True)
+class SessionConfig:
+    store: Store                 # ecosim.world.store.Store
+    crowd_id: str
+    page_version: str            # "A" or "B"
+    edit: Edit | None            # ecosim.world.variants edit, None for the baseline
+    changed: ChangedIds | None   # from variants.changed_ids(A, B); None on version A
+    seed: int
+    model: str
+    prompt_commit: str
+    entry_path: str = "/index.html"
+    variant: str = "full"        # or "no_persona"
+    max_steps: int = 20
+    max_tokens: int = 700
+    temperature: float = 0.7
+    allocation: str = "test2"    # budget-meter allocation to charge
+
+async def run_session(browser, llm, persona, cfg, *, base_url, meter=None, resume_from=None) -> dict
+```
+Returns one finished session record (`docs/logs.md`). It never writes files; the caller does.
+
+**One step:**
+1. `obs = read(page)`.
+2. `messages = build_messages(obs, persona, history, prev_state, variant=cfg.variant)`.
+3. `schema = step_schema(obs, can_go_back=await can_go_back(page))`.
+4. `llm.complete(messages, schema, max_tokens=cfg.max_tokens, temperature=cfg.temperature, seed=step_seed, meter=meter,
+   allocation=cfg.allocation)`, run in a worker thread (`asyncio.to_thread`), because the client is synchronous.
+5. `state, action = parse_step(...)`.
+6. `result = await execute(page, action, obs, store=cfg.store)`.
+7. `log.add_step(...)`, with `page_hash = variants.page_hash(store, edit, path)` and
+   `exposed = cfg.changed is not None and variants.exposed(obs, cfg.changed)`.
+
+**Seeds:** `step_seed = stable_hash(cfg.seed, step_index)` (a documented, process-independent hash). The LLM client
+gains a `seed` parameter, passed through to the server. With the same seed, persona, page and server, a session is
+meant to be reproducible. Pre-registration §4a's determinism check measures how true that is.
+
+**When a session ends:**
+- the shopper chooses `leave` → `end="leave"`;
+- the shopper reaches the store's checkout page (the facts file's checkout path) → `end="checkout"`;
+- `max_steps` actions have been taken → `end="step_cap"`;
+- the model's output is invalid (`StepOutputError`, `LLMOutputError`), or the action is refused by the executor
+  (`IllegalAction` on a quantity limit, `StaleObservation`): the step is retried **once** with a fresh read. A second
+  failure logs a failed step and ends with `end="error"`.
+- `BudgetExceeded` is **not** caught: it propagates, so the crowd runner can stop. Other exceptions close the page and
+  propagate.
+
+**`resume_from`** (used by 3.2): `{"replay": ReplayResult, "steps": [copied step dicts], "session_id": …,
+"history": [HistoryItem], "state": MentalState}`. The session continues from the replayed page with the copied
+steps already in the log and `forked_from` set. `None` starts a fresh session at `cfg.entry_path`.
+
+The page is always closed, on every path.
+
+**Command line:** `ecosim_simulate.py` at the repo root: `--store`, `--edit FILE` (optional), `--n`, `--seed`,
+`--out results/<name>.jsonl`, `--allocation`, `--concurrency`. It reads the endpoint from the environment
+(`ECOSIM_LLM_BASE_URL`, `ECOSIM_LLM_MODEL`, `ECOSIM_LLM_API_KEY`), prints cost and outcome counts, and never prints
+the key.
+
+**Done-when (tests use a scripted fake LLM; no model calls):** `tests/policy/test_llm_policy.py`
+- a scripted shopper goes home → collection → product → picks options → adds to cart → cart → checkout:
+  `end="checkout"`, `first_step` and `add_to_cart` set at the right steps; the record passes `validate_record`;
+- `leave` on step 0; the step cap; invalid output once then valid (session continues, `attempts=2`); invalid twice
+  (`end="error"`);
+- an illegal quantity is retried once;
+- `BudgetExceeded` propagates and the page is closed;
+- on version B with an edit, `exposed` and `first_exposure_step` are right;
+- the same fake script and seed twice give identical records, apart from timings;
+- the messages sent to the LLM for two personas on the same page share the prefix (`messages[:2]`).
+These tests drive a real browser, so they're slow-marked.
+
+**Then, with the model deployed (the lead triggers this; it spends from the `reserve` allocation):** 10 sessions on the
+mock store. Report outcomes, steps per session, tokens, cached share, seconds and **dollars per step and per session**,
+and enter the measured cost in the pre-registration §9.
+
+## 2. The crowd runner (3.1): `ecosim/simulation/orchestrator.py`
+
+```python
+async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model, prompt_commit,
+                    seed=0, concurrency=32, meter=None, allocation="test2", variant="full",
+                    run_session=run_session, session_kwargs=None) -> CrowdResult
+```
+- `versions`: `{"A": None, "B": edit}` (any labels; `None` = the baseline page). The runner applies each edit once
+  (`variants.apply`), computes `changed_ids` against the baseline once per affected page, and serves every version for
+  the whole run.
+- **Pairing (pre-registration §2):** every persona runs on every version with the **same seed**, derived from
+  `(store slug, persona index, seed)` by a documented stable hash. `session_id = "<crowd_id>/<persona_id>/<version>"`.
+- **Parallelism:** one browser, one context per session, at most `concurrency` sessions at once (default 32; each
+  context costs roughly 100 MB of RAM). It should keep **at least 16 in flight** while enough work remains
+  (pre-registration A2: below that, cost per step rises several-fold), and it warns if the average falls below 16.
+- **Writing:** each finished record is appended with `append_jsonl(out_path, record)` as it completes.
+- **Resume:** on start, session ids already in `out_path` are skipped. A crashed run restarted with the same
+  arguments finishes the missing sessions, and never duplicates one.
+- **Failures:** a session that raises a transient LLM or browser error is retried once. A second failure is recorded
+  in `CrowdResult.failed` (not written as a session). `BudgetExceeded` stops new sessions from starting, lets none
+  hang, and returns with `stopped="budget"`.
+- `CrowdResult`: `completed`, `skipped`, `failed`, `stopped: None | "budget"`, `usd`, `calls`, `wall_seconds`,
+  `mean_in_flight`.
+- No browser contexts are leaked on any path.
+
+**Done-when (tests inject a fake `run_session`; no model, no browser needed for most):**
+`tests/simulation/test_orchestrator.py`
+- pairing: the same persona ids and seeds on A and B; session ids as specified;
+- the concurrency bound is never exceeded, and in-flight stays ≥ 16 with enough work (measured with the fake);
+- resume: kill after k records, restart, and the file ends with exactly one record per session;
+- a budget stop: the fake raises `BudgetExceeded` after n sessions; no new sessions start; the result says so;
+- a session failing once is retried; failing twice is reported;
+- one slow-marked end-to-end test with the real browser, the real `run_session` and a scripted fake LLM: 6 personas
+  × A/B with a real edit, records valid, `exposed` set on B only.
+
+Out of scope here: reusing baseline sessions by forking at first exposure (3.2), scoring (3.3), stopping rules (3.4).
