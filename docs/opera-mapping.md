@@ -8,8 +8,8 @@ OPeRA is research data: this file holds rules and counts only, no OPeRA content.
 
 1. **Purchase intent for Test 1 = OPeRA's `purchase` click type only (add to cart, buy now, checkout, subscribe).
    Product-option selection is NOT purchase intent here.** Pre-registration section 2 lists "selecting a product option
-   or plan" as purchase intent. Applying that to OPeRA would add 706 option clicks (about 560 test-user steps) to the
-   purchase class and to the **rare set**, taking Test 1 from about 1,436 to about 2,000 steps and over its $5
+   or plan" as purchase intent. Applying that to OPeRA would add 706 option clicks (627 test-user steps) to the
+   purchase class and to the **rare set**, taking Test 1 from about 1,436 to about 2,060 steps and over its $5
    allocation (A3 costed 1,436). The wording stays valid for the mock store (4.1 fixes that list separately). A
    one-line note in section 9 should say "for Test 1, purchase intent means OPeRA's `purchase` click type".
 2. **Merge `select_option` and `set_quantity` into `click_other` for Test 1** (vocabulary `test1`: 6 classes plus the
@@ -48,8 +48,8 @@ OPeRA is research data: this file holds rules and counts only, no OPeRA content.
 | `click`/`search` on the search button, `click`/`suggested_term` | `search` | `search` | They submit the query. Absorbed into the segment's first row (decision 3). |
 | `click`/`search` on the box with no typing or submit in its segment | `click_other` | `click_other` | A bare focus click. 29 rows. |
 | `click`/`purchase` | `click_purchase` | `click_purchase` | Add to cart, proceed to checkout, buy now, subscribe. |
-| `click`/`product_option` | `click_other` | `select_option` | Two thirds are dropdown triggers or swatches the prediction side cannot tell from other clicks (section 4). |
-| `click`/`quantity` | `click_other` | `set_quantity` | 42% are cart Delete, the rest +/- buttons or a dropdown trigger; none sets a number. |
+| `click`/`product_option` | `click_other` | `select_option` | Dropdown triggers and swatches; the prediction side cannot tell them from other clicks (section 4). |
+| `click`/`quantity` | `click_other` | `set_quantity` | of the 182 resolvable ones, 80 are cart Delete, the rest +/- buttons or a dropdown trigger; none sets a number. |
 | `click`/`review`, `product_link`, `nav_bar`, `page_related`, `filter`, `cart_side_bar`, `cart_page_select`, `other` | `click_other` | `click_other` | Clicks on links and controls that are not purchase intent. |
 | `navigation`/`back` | `back` | `back` | Browser back. |
 | `navigation`/`new`, `reload`, `forward` | excluded | excluded | Page loads the previous action caused, or browser forward. No action of ours. Counted. |
@@ -78,8 +78,8 @@ they are outside the agreement table; a model can never pick them. "Buy it again
 ## 4. Why `select_option` and `set_quantity` merge into `click_other`
 
 Of 706 `product_option` clicks, 58% resolve to no element (swatches the reader does not list), 38% resolve to a `select`
-(Amazon's dropdown trigger, a click that opens the list, no value recorded) and 4% to a button. Of 192 `quantity`
-clicks, 80 are cart Delete and the rest are +/- buttons; only 19 hit a `select`. A model that clicks a swatch or a "+"
+(Amazon's dropdown trigger, a click that opens the list, no value recorded) and 4% to a button. Of the 182 resolvable `quantity`
+clicks, 80 are cart Delete, the rest +/- buttons, and 19 a `select`. A model that clicks a swatch or a "+"
 button is doing the right thing, but typing it needs a swatch/+ recogniser the observation cannot support. Typing the
 truth `select_option` while the prediction is `click_other` would score a correct choice as wrong. Merging both sides
 removes the mismatch at the price of two classes. The `full` vocabulary keeps them for comparison.
