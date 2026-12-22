@@ -36,7 +36,7 @@ of the pipeline (the adapter loads, the output parses, the loss falls), never th
 **(b) A new split for Phase 6, made only after Test 1 is reported: leave-users-out K-fold over all 54 users.** Every
 user is held out in exactly one fold; a fold's adapter never sees its held-out users' sessions. With K = 6 (9 held-out
 users, 45 training users): about 2.5k `drop` examples or 18.5k `type_only` examples per fold (extrapolated; roughly
-5.5x the tuning-only set for `drop`).
+5x the tuning-only set for `drop`).
 - What must be re-run: **K trainings** (one adapter per fold) and, for the 10 users that were tuning users, the prompted
   baseline on their Test 1 steps (Test 1 only scored the 44). That is at most 20 x 10 + 153 rare steps = 353 steps per
   prompted model (the same procedure, `opera_replay.build_sample`, already builds this sample for the tuning users).
@@ -53,7 +53,7 @@ users, 45 training users): about 2.5k `drop` examples or 18.5k `type_only` examp
 enough data to learn from and a fair test; leaving users (not steps) out keeps the person-level honesty of Test 1.
 Choose K by cost: K = 3 gives 18 held-out users per fold, 36 for training, and 3 trainings (cheapest, widest intervals
 on the training side); K = 6 gives 6 trainings. The human sets K and the GPU budget at G4 from the token figures in
-section 3 (about 137M training input tokens per epoch per full-data fold at `type_only`; about 25M at `drop`).
+section 3 (extrapolated: about 115M input tokens per epoch per fold at K = 6 with `type_only`, about 16M with `drop`).
 Cheaper alternative if (b) is too costly: train **one** adapter on a random 27 of the 54 users and evaluate on the other
 27 (one training, a 27-user paired comparison). It gives up the pooled 54-user table for a quarter of the cost.
 
