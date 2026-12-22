@@ -7,7 +7,7 @@ validates. It never writes real logs: there is one producer, 2.4's `ecosim/simul
 
 ## The two files
 
-`sessions.jsonl`: one session per line (one persona on one page version). `pages.json`: the layout of each page version the sessions ran on. Rules live in `ecosim/viz/schema.py`; `validate` enforces them.
+`sessions.jsonl`: one session per line (one persona on one page version). `pages.json`: the layout of each page version the sessions ran on. Rules live in `ecosim/visualization/schema.py`; `validate` enforces them.
 
 | Field | Comes from |
 |---|---|
@@ -26,13 +26,13 @@ Fork rule (3.2): on an edited page, `steps[:first_exposure_step]` must equal the
 
 ```
 cd docs/visualizer-mockup && python3 gen_mock_sessions.py   # generate mock data
-python3 -m ecosim.viz validate DIR                          # exit 1 on any error
-python3 -m ecosim.viz serve --data DIR --port 8001          # validates first, still serves
+python3 -m ecosim.visualization validate DIR                          # exit 1 on any error
+python3 -m ecosim.visualization serve --data DIR --port 8001          # validates first, still serves
 ```
 
 ## Mock data only
 
-`ecosim/viz/records.py` (`SessionRecorder`, `page_layout`, `pages_doc`) builds the mock data in
+`ecosim/visualization/records.py` (`SessionRecorder`, `page_layout`, `pages_doc`) builds the mock data in
 `docs/visualizer-mockup/`, checked against the same schema. It is not a writer for real runs, and it is removed
 once 2.4's episode logger exists.
 

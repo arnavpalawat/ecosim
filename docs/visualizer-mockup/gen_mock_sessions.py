@@ -76,8 +76,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ecosim.viz.records import SessionRecorder, append_jsonl, page_layout, pages_doc  # noqa: E402
-from ecosim.viz.schema import SCHEMA_VERSION  # noqa: E402,F401
+from ecosim.visualization.records import SessionRecorder, append_jsonl, page_layout, pages_doc  # noqa: E402
+from ecosim.visualization.schema import SCHEMA_VERSION  # noqa: E402,F401
 
 CROWD_ID = "crowd-demo-01"
 STORE = "mock-store-demo"

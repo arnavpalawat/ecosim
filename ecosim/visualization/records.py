@@ -2,7 +2,7 @@
 
 For mock data only. Real session logs have one producer, 2.4's episode logger; the viewer only reads and
 validates them (decision 0015). Remove this module once 2.4 exists. Everything built here is checked against
-ecosim.viz.schema, the same rules real logs must pass.
+ecosim.visualization.schema, the same rules real logs must pass.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""python3 -m ecosim.viz validate DIR | serve [--data DIR] [--port N]"""
+"""python3 -m ecosim.visualization validate DIR | serve [--data DIR] [--port N]"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import serve
+from . import server
 from .schema import validate_dir
 
 
@@ -21,12 +21,12 @@ def _validate(path: Path) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python3 -m ecosim.viz")
+    ap = argparse.ArgumentParser(prog="python3 -m ecosim.visualization")
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("validate", help="check a data folder against the viewer contract")
     v.add_argument("dir", type=Path)
     s = sub.add_parser("serve", help="serve the viewer on localhost")
-    s.add_argument("--data", type=Path, default=serve.DEFAULT_DATA)
+    s.add_argument("--data", type=Path, default=server.DEFAULT_DATA)
     s.add_argument("--port", type=int, default=8000)
     args = ap.parse_args(argv)
     if args.cmd == "validate":
@@ -36,7 +36,7 @@ def main(argv=None) -> int:
     except Exception as e:  # the viewer should still start; the validator is advisory here
         print(f"error: validator crashed: {type(e).__name__}: {e}")
     try:
-        serve.main(["--data", str(args.data), "--port", str(args.port)])
+        server.main(["--data", str(args.data), "--port", str(args.port)])
     except OSError as e:
         print(f"error: cannot serve on port {args.port}: {e}")
         return 1

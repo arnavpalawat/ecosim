@@ -1,9 +1,9 @@
 """Serve the crowd viewer on localhost.
 
-Usage: python3 -m ecosim.viz.serve [--data DIR] [--port 8000]
+Usage: python3 -m ecosim.visualization.server [--data DIR] [--port 8000]
 Then open http://localhost:<port>/
 
-The viewer's own files come from ecosim/viz/static/. Everything else (sessions.jsonl, pages.json,
+The viewer's own files come from ecosim/visualization/static/. Everything else (sessions.jsonl, pages.json,
 screenshots) is served from --data, which defaults to the mock data in docs/visualizer-mockup/.
 Binds to 127.0.0.1 only. Paths outside --data can't be reached: http.server normalises them and
 translate_path refuses anything whose resolved location (symlinks followed) leaves --data.

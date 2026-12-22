@@ -1,4 +1,4 @@
-"""Tests for ecosim.viz, written from the viewer data contract (schema_version 0.2-draft)."""
+"""Tests for ecosim.visualization, written from the viewer data contract (schema_version 0.2-draft)."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from ecosim.viz import records, schema
-from ecosim.viz.serve import Handler
+from ecosim.visualization import records, schema
+from ecosim.visualization.server import Handler
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK = ROOT / "docs" / "visualizer-mockup"
@@ -532,7 +532,7 @@ def test_finish_invalid_stage_raises():
 def test_persona_dict_from_persona_and_dict():
     from dataclasses import fields
 
-    from ecosim import personas
+    from ecosim.profile import profile_sampler as personas
 
     p = personas.sample(1, seed=1)[0]
     d = records.persona_dict(p)
@@ -611,7 +611,7 @@ def test_recorder_output_validates_in_dir(tmp_path):
 # ---------------------------------------------------------------- CLI
 
 def run_cli(*args):
-    return subprocess.run([sys.executable, "-m", "ecosim.viz", *args], cwd=ROOT, capture_output=True,
+    return subprocess.run([sys.executable, "-m", "ecosim.visualization", *args], cwd=ROOT, capture_output=True,
                           text=True, timeout=60)
 
 
@@ -848,19 +848,19 @@ def test_fork_check_skipped_for_out_of_range_k():
 
 
 def test_cli_serve_survives_validator_crash(monkeypatch, capsys):
-    from ecosim.viz import __main__ as cli
+    from ecosim.visualization import __main__ as cli
     monkeypatch.setattr(cli, "_validate", lambda p: 1 / 0)
-    monkeypatch.setattr(cli.serve, "main", lambda argv: None)
+    monkeypatch.setattr(cli.server, "main", lambda argv: None)
     assert cli.main(["serve", "--data", "x"]) == 0
     assert "validator crashed" in capsys.readouterr().out
 
 
 def test_cli_serve_port_in_use_is_one_line(monkeypatch, capsys):
-    from ecosim.viz import __main__ as cli
+    from ecosim.visualization import __main__ as cli
     monkeypatch.setattr(cli, "_validate", lambda p: 0)
 
     def boom(argv):
         raise OSError("Address already in use")
-    monkeypatch.setattr(cli.serve, "main", boom)
+    monkeypatch.setattr(cli.server, "main", boom)
     assert cli.main(["serve", "--data", "x"]) == 1
     assert "cannot serve" in capsys.readouterr().out
