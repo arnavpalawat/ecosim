@@ -1,6 +1,6 @@
 """Modal app: Qwen3-30B-A3B-Instruct-2507 (FP8) behind vLLM's OpenAI-compatible server (micro-phase 2.1).
 
-NOT DEPLOYED. Deploying is blocked on gate G2 (the human's Modal spend cap). Nothing here has been run on Modal.
+Deployed after gate G2 (decision 0014). Weights are pre-downloaded by the CPU-only ``download_weights``.
 
 What it serves: ``Qwen/Qwen3-30B-A3B-Instruct-2507-FP8`` on one H100, vLLM 0.35.0 (pinned), prefix caching on,
 prompt-token details on (so ``usage.prompt_tokens_details.cached_tokens`` is reported), JSON-schema output via
@@ -12,8 +12,8 @@ How the human deploys it (after G2), from the repo root with the venv that has m
   2. ``modal token new`` (once; authenticates the CLI).
   3. Create the API-key secret (pick any long random string; it is never stored in this repo):
        modal secret create ecosim-vllm-key ECOSIM_VLLM_API_KEY=<random-string>
-  4. ``modal deploy deploy/modal_vllm.py``   (prints the URL; the first request downloads ~31 GB into a Volume,
-     later cold starts load from it)
+  4. ``modal run deploy/modal_vllm.py::download_weights`` (CPU only, ~31 GB into a Volume), then
+     ``modal deploy deploy/modal_vllm.py`` (prints the URL)
   5. Export for the client:
        export ECOSIM_LLM_BASE_URL=https://<workspace>--ecosim-vllm-serve.modal.run/v1   # URL from step 4, plus /v1
        export ECOSIM_LLM_MODEL=Qwen/Qwen3-30B-A3B-Instruct-2507-FP8
@@ -58,6 +58,35 @@ image = (
 app = modal.App(APP_NAME)
 
 
+@app.function(image=image, volumes={"/hf-cache": hf_cache}, timeout=60 * 60)  # CPU-only: no GPU seconds for the ~31 GB
+def download_weights():
+    """Run once before the first request: ``modal run deploy/modal_vllm.py::download_weights``."""
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(MODEL)
+    hf_cache.commit()
+
+
+@app.function(image=image)
+def vllm_source() -> str:
+    """CPU-only: the vLLM CLI-argument sources (``vllm serve --help`` needs a GPU to infer the device)."""
+    root = "/usr/local/lib/python3.12/site-packages/vllm"
+    out = subprocess.run(["grep", "-rhoE", r"(--[a-z0-9-]+|enable_prefix_caching|enable_prompt_tokens_details"
+                          r"|max_num_seqs|structured_outputs_config|served_model_name|api_key)\b",
+                          f"{root}/engine/arg_utils.py", f"{root}/entrypoints/openai/cli_args.py",
+                          f"{root}/entrypoints/common/cli_args.py"], capture_output=True, text=True)
+    return out.stdout
+
+
+@app.local_entrypoint()
+def check_flags():
+    """``modal run deploy/modal_vllm.py`` prints which of the names we rely on this vLLM version's sources contain."""
+    names = set(vllm_source.remote().split())
+    for f in ("enable_prefix_caching", "enable_prompt_tokens_details", "max_num_seqs", "served_model_name",
+              "api_key", "structured_outputs_config", "--max-model-len", "--gpu-memory-utilization"):
+        print(f, "OK" if f in names else "MISSING")
+
+
 @app.function(
     image=image,
     gpu=GPU,
@@ -74,7 +103,6 @@ def serve():
     cmd = [
         "vllm", "serve", MODEL,
         "--host", "0.0.0.0", "--port", str(PORT),
-        "--api-key", os.environ["ECOSIM_VLLM_API_KEY"],  # from the Modal Secret; not echoed
         "--served-model-name", MODEL,
         "--max-model-len", str(MAX_LEN),
         "--max-num-seqs", str(CONCURRENCY),
@@ -82,4 +110,6 @@ def serve():
         "--enable-prefix-caching",
         "--enable-prompt-tokens-details",  # usage.prompt_tokens_details.cached_tokens
     ]
-    subprocess.Popen(cmd)  # web_server expects a process listening on PORT; Modal waits for it
+    # The key goes in via VLLM_API_KEY (from the Modal Secret), not argv, so vLLM's startup arg dump can't log it.
+    env = {**os.environ, "VLLM_API_KEY": os.environ["ECOSIM_VLLM_API_KEY"]}
+    subprocess.Popen(cmd, env=env)  # web_server expects a process listening on PORT; Modal waits for it
