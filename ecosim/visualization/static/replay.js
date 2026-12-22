@@ -381,7 +381,7 @@
     // DOM updates only where the value changed.
     if (L.cartEl && L.cartN !== counts.cart) { L.cartN = counts.cart; L.cartEl.textContent = counts.cart; }
     const maxN = R.endTau - 1.4;
-    setHud("step", R.tau < 0 ? "start" : `step ${Math.min(Math.floor(R.tau + 1e-6), maxN)}`);
+    setHud("step", R.tau < 0 ? "start" : `step ${Math.floor(Math.min(R.tau, maxN) + 1e-6)}`);
     setHud("alive", counts.alive); setHud("left", counts.left); setHud("cart", counts.cart); setHud("cap", counts.cap);
     const sc = $("rp-scrub");
     if (!R.scrubbing && Math.abs(+sc.value - Math.max(0, R.tau)) > 0.01) sc.value = Math.max(0, R.tau);
