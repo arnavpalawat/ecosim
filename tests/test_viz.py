@@ -351,6 +351,29 @@ def test_sections_overlap():
     assert schema.check_pages(pages) != []
 
 
+def _sec(name, y, h, **kw):
+    return {"name": name, "y": y, "height": h, "elements": [], **kw}
+
+
+def test_nested_sections_are_allowed():
+    # 1.3 makes nested containers their own sections (e.g. a nav inside a header).
+    pages = make_pages(sections=[_sec("s-header", 0, 200), _sec("s-nav", 40, 80), _sec("s-main", 200, 800)],
+                       height=1000)
+    assert schema.check_pages(pages) == []
+
+
+def test_partial_overlap_is_rejected_even_when_sorted():
+    pages = make_pages(sections=[_sec("s-a", 0, 300), _sec("s-b", 200, 300)], height=1000)
+    assert any("partially overlaps" in p for p in schema.check_pages(pages))
+
+
+def test_section_label_must_be_a_string():
+    ok = make_pages(sections=[_sec("s-a", 0, 1000, label="Pricing")], height=1000)
+    bad = make_pages(sections=[_sec("s-a", 0, 1000, label=5)], height=1000)
+    assert schema.check_pages(ok) == []
+    assert any("label" in p for p in schema.check_pages(bad))
+
+
 def test_sections_unsorted():
     pages = make_pages()
     pages["pages"]["A"]["sections"].reverse()

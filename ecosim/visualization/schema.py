@@ -228,7 +228,9 @@ def _page_problems(v: str, pg) -> list[str]:
         out.append(f"{w}: sections must be a non-empty list")
         return out
     names, ids = set(), set()
-    prev_end = None
+    # Sections are sorted by y. They may nest (1.3 makes nested containers their own sections), but a section
+    # that starts inside another must also end inside it: partial overlaps are errors.
+    prev_y, open_ends, max_end = None, [], None
     for i, s in enumerate(secs):
         sw = f"{w} sections[{i}]"
         if not isinstance(s, dict):
@@ -250,10 +252,19 @@ def _page_problems(v: str, pg) -> list[str]:
             out.append(f"{sw}: x must be a number")
         if "width" in s and not (_num(s["width"]) and s["width"] > 0):
             out.append(f"{sw}: width must be a number > 0")
-        if _num(y) and _num(h):
-            if prev_end is not None and y < prev_end - EPS:
-                out.append(f"{sw}: overlaps or is out of order (y {y} < previous end {prev_end})")
-            prev_end = y + h
+        if "label" in s and not isinstance(s["label"], str):
+            out.append(f"{sw}: label must be a string")
+        if _num(y) and _num(h) and h > 0:
+            if prev_y is not None and y < prev_y - EPS:
+                out.append(f"{sw}: out of order (y {y} < previous y {prev_y})")
+            prev_y = y
+            while open_ends and open_ends[-1] <= y + EPS:
+                open_ends.pop()
+            if open_ends and y + h > open_ends[-1] + EPS:
+                out.append(f"{sw}: partially overlaps the section it starts in (ends at {y + h}, "
+                           f"enclosing section ends at {open_ends[-1]})")
+            open_ends.append(y + h)
+            max_end = y + h if max_end is None else max(max_end, y + h)
         els = s.get("elements")
         if not isinstance(els, list):
             out.append(f"{sw}: elements must be a list")
@@ -280,8 +291,8 @@ def _page_problems(v: str, pg) -> list[str]:
                 b = e["box"]
                 if not (isinstance(b, dict) and all(_num(b.get(k)) for k in ("x", "y", "w", "h"))):
                     out.append(f"{ew}: box must be an object with numeric x, y, w, h")
-    if height is not None and prev_end is not None and prev_end > height + EPS:
-        out.append(f"{w}: last section ends at {prev_end}, past page height {height}")
+    if height is not None and max_end is not None and max_end > height + EPS:
+        out.append(f"{w}: a section ends at {max_end}, past page height {height}")
     return out
 
 
