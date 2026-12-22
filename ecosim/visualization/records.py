@@ -19,7 +19,7 @@ _PERSONA_ORDER = ("persona_id", "age_band", "income_band", "region", "shopping_f
 
 
 def persona_dict(p) -> dict:
-    """A plain JSON-safe dict from an ecosim.personas.Persona or a dict, in dataclass field order."""
+    """A plain JSON-safe dict from an ecosim.profile.profile_sampler.Persona or a dict, in dataclass field order."""
     if dataclasses.is_dataclass(p) and not isinstance(p, type):
         d = dataclasses.asdict(p)
     elif isinstance(p, dict):
