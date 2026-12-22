@@ -17,27 +17,48 @@ Design notes (the invariants the tests pin down):
 * **Failures.** ``BudgetExceeded`` stops new sessions from starting; sessions already running finish (or hit the
   budget themselves and are dropped). Any other ``Exception`` is retried once, except programming errors
   (TypeError, AttributeError, ...), which are reported without a retry. A second failure goes to ``failed``.
-* **in-flight.** ``mean_in_flight`` is time-weighted over the part of the run where at least
-  ``min(MIN_IN_FLIGHT, concurrency)`` sessions were unfinished (so the tail, where fewer remain, doesn't count).
-  If it is below ``MIN_IN_FLIGHT`` (pre-registration A2; this includes ``concurrency < 16``) a ``RuntimeWarning``
-  is raised.
+  **Circuit breaker:** a failed session (in ``failed``, or a record that ended ``error``) is counted per version
+  (``CrowdResult.failed_by_version``); after ``max_failed`` (10) of them, or more than 5% of the started sessions once
+  40 have started, the run stops (``stopped="failures"``). The tokens of sessions that raised (dropped sessions,
+  including retried attempts) are priced and included in ``CrowdResult.usd`` (``dropped_usd`` shows the part).
+* **in-flight.** ``mean_in_flight`` counts **model calls in flight** (not sessions), time-weighted over the part of
+  the run where at least ``min(MIN_IN_FLIGHT, concurrency)`` sessions were unfinished (so the tail, where fewer
+  remain, doesn't count). If it is below ``MIN_IN_FLIGHT`` (pre-registration A2; this includes ``concurrency < 16``)
+  a ``RuntimeWarning`` is raised. Model calls run on a dedicated ``ThreadPoolExecutor(concurrency + 4)`` handed to
+  ``run_session``: the loop's default pool (min(32, cpus + 4)) would silently cap concurrency.
+* **Budget.** With a ``meter`` the run holds a GPU clock on ``allocation`` (``gpu_usd_per_second``; default
+  ``ECOSIM_GPU_USD_PER_SECOND`` or the per-hour price / 3600): the cap is enforced on wall-clock GPU seconds, tokens
+  are recorded at zero dollars (``infrastructure/spend.py``). ``CrowdResult.gpu_seconds`` / ``gpu_usd`` report it.
+* **Resume safety.** An existing record for a session this run would skip must have the same ``edit``, ``model``,
+  ``prompt_commit``, ``seed`` and ``variant`` as this run; otherwise ``ResumeMismatch`` is raised and nothing runs.
+* **Run checks.** ``model`` must equal the client's configured model (when the client has one) and ``prompt_commit``
+  must be ``git rev-parse --short HEAD`` with the prompt files (``cognition/prompts.py``, ``mental_state.py``) clean,
+  unless ``allow_dirty=True`` (tests).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import subprocess
+import threading
 import time
 import warnings
 from collections import deque
-from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
-from ecosim.infrastructure.spend import BudgetExceeded
+from ecosim.infrastructure.llm_client import Usage
+from ecosim.infrastructure.spend import BudgetExceeded, Prices
 from ecosim.world import variants as _variants
 
 MIN_IN_FLIGHT = 16
+EXECUTOR_HEADROOM = 4
+PROMPT_FILES = ("ecosim/cognition/prompts.py", "ecosim/cognition/mental_state.py")
+_ROOT = Path(__file__).resolve().parents[2]
 _PROGRAMMING_ERRORS = (TypeError, AttributeError, NameError, AssertionError, ImportError, KeyError, IndexError)
 
 
@@ -99,27 +120,148 @@ async def compute_changed_ids(store, edit, base_server, var_server, browser):
     return _variants.ChangedIds(frozenset(elements), frozenset(sections), frozenset(anchors - sections))
 
 
+class ResumeMismatch(RuntimeError):
+    """An existing record in the output file was made under different settings than the run that would skip it."""
+
+
+def check_model(llm, model: str) -> None:
+    """``model`` goes into every record, so it must be the model the client really calls (when it says which)."""
+    configured = getattr(getattr(llm, "config", None), "model", None)
+    if configured is not None and configured != model:
+        raise ValueError(f"model {model!r} is not the client's configured model {configured!r}")
+
+
+def check_prompt_commit(prompt_commit: str, allow_dirty: bool = False) -> None:
+    """``prompt_commit`` must name the code that built the prompts: ``git rev-parse --short HEAD`` with the prompt
+    files unmodified. ``allow_dirty=True`` skips the check (tests and ad-hoc scripts)."""
+    if allow_dirty:
+        return
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=_ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        head, dirty = git("rev-parse", "--short", "HEAD"), git("status", "--porcelain", "--", *PROMPT_FILES)
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        raise ValueError(f"cannot verify prompt_commit {prompt_commit!r}: git failed ({e}); pass allow_dirty=True "
+                         f"to skip the check") from None
+    if dirty:
+        raise ValueError(f"the prompt files have uncommitted changes ({dirty.splitlines()[0]!r}); commit them or pass "
+                         f"allow_dirty=True")
+    if not prompt_commit or not (head.startswith(prompt_commit) or prompt_commit.startswith(head)):
+        raise ValueError(f"prompt_commit {prompt_commit!r} is not the current commit {head!r}")
+
+
+def check_run_args(llm, model: str, prompt_commit: str, allow_dirty: bool = False) -> None:
+    check_model(llm, model)
+    check_prompt_commit(prompt_commit, allow_dirty)
+
+
+RESUME_KEYS = ("edit", "model", "prompt_commit", "seed", "variant")
+
+
+def check_resume(existing: dict[str, dict], expected: dict[str, dict], out_path) -> None:
+    """Raise ``ResumeMismatch`` if any record already on disk (``existing``: session id -> record) differs from what
+    this run would have produced (``expected``: session id -> the ``RESUME_KEYS`` values), for sessions in both."""
+    bad = []
+    for sid, want in expected.items():
+        rec = existing.get(sid)
+        if rec is None:
+            continue
+        diffs = [f"{k}: file has {rec.get(k, '<missing>')!r}, this run {want[k]!r}" for k in RESUME_KEYS
+                 if k not in rec or rec[k] != want[k]]
+        if diffs:
+            bad.append(f"{sid} ({'; '.join(diffs)})")
+    if bad:
+        raise ResumeMismatch(f"{out_path} has records made under different settings, refusing to resume: "
+                             + "; ".join(bad[:3]) + (f" and {len(bad) - 3} more" if len(bad) > 3 else ""))
+
+
+def gpu_clock(meter, allocation: str, usd_per_second: float | None):
+    """The GPU clock the runners hold on ``allocation`` (a no-op without a meter)."""
+    return nullcontext(None) if meter is None else meter.gpu_clock(allocation, usd_per_second)
+
+
+class FailureBreaker:
+    """Stops a run that is failing: ``max_failed`` failed sessions, or more than ``max_fraction`` of the started
+    sessions once ``min_started`` have started. ``max_failed=None`` disables it."""
+
+    def __init__(self, max_failed: int | None = 10, max_fraction: float = 0.05, min_started: int = 40):
+        self.max_failed, self.max_fraction, self.min_started = max_failed, max_fraction, min_started
+        self.started = self.failed = 0
+        self.by_version: dict[str, int] = {}
+
+    def start(self) -> None:
+        self.started += 1
+
+    def fail(self, version: str) -> None:
+        self.failed += 1
+        self.by_version[version] = self.by_version.get(version, 0) + 1
+
+    @property
+    def tripped(self) -> bool:
+        if self.max_failed is None:
+            return False
+        return self.failed >= self.max_failed or (
+            self.started >= self.min_started and self.failed > self.max_fraction * self.started)
+
+
+class SessionLLM:
+    """What one session attempt sees as ``llm``: forwards ``complete``, counts model calls in flight on the runner's
+    tracker, and adds up the usage of every call including failed ones, so a session that raises can still be
+    priced (``usage``)."""
+
+    def __init__(self, llm, tracker: "_InFlight | None" = None):
+        self._llm, self._tracker = llm, tracker
+        self.usage = Usage(attempts=0)
+        self._mu = threading.Lock()
+
+    def _add(self, u) -> None:
+        with self._mu:
+            self.usage = self.usage + u
+
+    def complete(self, *args, **kwargs):
+        if self._tracker is not None:
+            self._tracker.call_start()
+        try:
+            out, u = self._llm.complete(*args, **kwargs)
+        except BaseException as e:
+            if getattr(e, "usage", None) is not None:
+                self._add(e.usage)
+            raise
+        finally:
+            if self._tracker is not None:
+                self._tracker.call_end()
+        self._add(u)
+        return out, u
+
+
 @dataclass
 class CrowdResult:
     completed: list[str] = field(default_factory=list)   # session ids finished in this run
     skipped: list[str] = field(default_factory=list)     # session ids already in out_path
     failed: list[dict] = field(default_factory=list)     # {"session_id", "error", "attempts"}
-    stopped: str | None = None                           # None | "budget"
-    usd: float = 0.0                                     # summed from this run's records
+    failed_by_version: dict = field(default_factory=dict)  # version -> failed sessions (failed list + error endings)
+    stopped: str | None = None                           # None | "budget" | "failures"
+    usd: float = 0.0                                     # token-priced: this run's records + dropped_usd
+    dropped_usd: float = 0.0                             # token-priced usage of attempts that raised
+    gpu_seconds: float = 0.0                             # GPU clock seconds charged to the allocation
+    gpu_usd: float = 0.0                                 # what the clock charged (the figure the cap bounds)
     calls: int = 0
     wall_seconds: float = 0.0
-    mean_in_flight: float = 0.0
+    mean_in_flight: float = 0.0                          # model calls in flight, time-weighted
     complete_pairs: int = 0                              # personas with a record on every version in out_path
-    not_started: int = 0                                 # sessions never started (budget stop)
+    not_started: int = 0                                 # sessions never started (budget or failure stop)
 
 
 class _InFlight:
-    """Time-weighted in-flight tracker. Integrates only while ``unfinished >= floor`` (full saturation possible)."""
+    """Time-weighted tracker of model calls in flight (thread-safe). Integrates only while at least ``floor``
+    sessions are unfinished (full saturation possible)."""
 
     def __init__(self, floor: int, unfinished: int):
         self.floor, self.unfinished = floor, unfinished
-        self.running = 0
-        self.max = 0
+        self.running = 0       # model calls in flight
+        self.max = 0           # most calls in flight at once
+        self.sessions = 0      # sessions started and not ended
+        self._mu = threading.Lock()
         self._t = time.monotonic()
         self._area = 0.0
         self._span = 0.0
@@ -132,29 +274,48 @@ class _InFlight:
         self._t = now
 
     def start(self) -> None:
-        self._tick()
-        self.running += 1
-        self.max = max(self.max, self.running)
+        with self._mu:
+            self._tick()
+            self.sessions += 1
 
     def end(self, *, finished: bool = True) -> None:
-        self._tick()
-        self.running -= 1
-        if finished:
-            self.unfinished -= 1
+        with self._mu:
+            self._tick()
+            self.sessions -= 1
+            if finished:
+                self.unfinished -= 1
+
+    def call_start(self) -> None:
+        with self._mu:
+            self._tick()
+            self.running += 1
+            self.max = max(self.max, self.running)
+
+    def call_end(self) -> None:
+        with self._mu:
+            self._tick()
+            self.running -= 1
 
     def drop(self, n: int) -> None:
         """``n`` sessions will never start."""
-        self._tick()
-        self.unfinished -= n
+        with self._mu:
+            self._tick()
+            self.unfinished -= n
 
     @property
     def mean(self) -> float:
-        self._tick()
-        return self._area / self._span if self._span > 0 else 0.0
+        with self._mu:
+            self._tick()
+            return self._area / self._span if self._span > 0 else 0.0
 
     @property
     def span(self) -> float:
         return self._span
+
+
+def llm_executor(concurrency: int) -> ThreadPoolExecutor:
+    """The pool model calls run on: ``concurrency + 4`` threads, so the loop's default pool never caps them."""
+    return ThreadPoolExecutor(max_workers=concurrency + EXECUTOR_HEADROOM, thread_name_prefix="ecosim-llm")
 
 
 # ---------------------------------------------------------------- the runner
@@ -163,7 +324,9 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
                     seed=0, concurrency=32, meter=None, allocation="test2", variant="full",
                     run_session=None, session_kwargs=None,
                     apply_fn: Callable | None = None, changed_fn: Callable | None = None,
-                    browser_factory: Callable[[], Any] | None = None) -> CrowdResult:
+                    browser_factory: Callable[[], Any] | None = None,
+                    gpu_usd_per_second: float | None = None, allow_dirty: bool = False,
+                    max_failed: int | None = 10) -> CrowdResult:
     """Run every persona on every version. See the module docstring and docs/session.md section 2.
 
     ``apply_fn(store, edit) -> server`` (default ``variants.apply``), ``changed_fn(store, edit, base, var, browser)``
@@ -178,6 +341,7 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
     pids = [p.persona_id for p in personas]
     if len(set(pids)) != len(pids) or any("/" in pid for pid in pids):
         raise ValueError("persona ids must be unique and contain no '/'")
+    check_run_args(llm, model, prompt_commit, allow_dirty)
     run_session = run_session or _default_run_session()
     apply_fn = apply_fn or _variants.apply
     changed_fn = changed_fn or compute_changed_ids
@@ -186,16 +350,24 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
     log = _logger()
     t0 = time.monotonic()
     result = CrowdResult()
-
-    # resume: session ids already on disk
-    done_ids: set[str] = set()
-    try:
-        done_ids = {r["session_id"] for r in log.read_jsonl(out_path)}
-    except FileNotFoundError:
-        pass
+    prices = meter.prices if meter is not None else Prices.from_env()
+    breaker = FailureBreaker(max_failed)
 
     # persona-major, version-minor (see module docstring)
     work = [(i, p, v) for i, p in enumerate(personas) for v in labels]
+    expected = {session_id(crowd_id, p.persona_id, v): {
+        "edit": getattr(versions[v], "name", None) if versions[v] is not None else None, "model": model,
+        "prompt_commit": prompt_commit, "seed": pair_seed(store.slug, i, seed), "variant": variant}
+        for i, p, v in work}
+
+    # resume: session ids already on disk, which must have been made under this run's settings
+    existing: dict[str, dict] = {}
+    try:
+        existing = {r["session_id"]: r for r in log.read_jsonl(out_path)}
+    except FileNotFoundError:
+        pass
+    check_resume(existing, expected, out_path)
+    done_ids = set(existing)
     todo: deque = deque()
     for i, p, v in work:
         sid = session_id(crowd_id, p.persona_id, v)
@@ -208,6 +380,18 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
     changed: dict[str, Any] = {}
     stop = asyncio.Event()
     tracker = _InFlight(floor=min(MIN_IN_FLIGHT, concurrency), unfinished=len(todo))
+    executor = llm_executor(concurrency)
+    stack = ExitStack()
+    clock = stack.enter_context(gpu_clock(meter, allocation, gpu_usd_per_second)) if todo else None
+
+    def halt(reason: str) -> None:
+        stop.set()
+        result.stopped = result.stopped or reason
+
+    def fail(v: str) -> None:
+        breaker.fail(v)
+        if breaker.tripped:
+            halt("failures")
 
     try:
         if todo:
@@ -238,17 +422,22 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
                                         **session_kwargs)
                     last: BaseException | None = None
                     for attempt in (1, 2):
+                        probe = SessionLLM(llm, tracker)
                         try:
-                            rec = await run_session(browser, llm, persona, cfg, base_url=servers[v].url, meter=meter)
+                            rec = await run_session(browser, probe, persona, cfg, base_url=servers[v].url,
+                                                    meter=meter, executor=executor)
                         except BudgetExceeded:
-                            stop.set()
-                            result.stopped = "budget"
+                            result.dropped_usd += prices.cost(probe.usage)
+                            halt("budget")
                             return
                         except _PROGRAMMING_ERRORS as e:
+                            result.dropped_usd += prices.cost(probe.usage)
                             result.failed.append({"session_id": sid, "error": f"{type(e).__name__}: {e}",
                                                   "attempts": attempt})
+                            fail(v)
                             return
                         except Exception as e:  # transient LLM / browser error: one retry
+                            result.dropped_usd += prices.cost(probe.usage)
                             last = e
                             continue
                         log.append_jsonl(out_path, rec)
@@ -256,14 +445,18 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
                         u = rec.get("usage") or {}
                         result.usd += float(u.get("usd", 0.0))
                         result.calls += int(u.get("calls", 0))
+                        if (rec.get("outcome") or {}).get("end") == "error":
+                            fail(v)
                         return
                     result.failed.append({"session_id": sid, "error": f"{type(last).__name__}: {last}",
                                           "attempts": 2})
+                    fail(v)
 
                 async def worker():
                     while not stop.is_set() and todo:
                         i, persona, v, sid = todo.popleft()
                         tracker.start()
+                        breaker.start()
                         try:
                             await one(i, persona, v, sid)
                         finally:
@@ -279,17 +472,23 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
                     raise
                 result.not_started = len(todo)
     finally:
+        executor.shutdown(wait=False, cancel_futures=True)
         for srv in servers.values():
             try:
                 await asyncio.to_thread(srv.close)
             except Exception:
                 pass
+        stack.close()  # the final GPU accrual is charged even when the run raised
 
+    result.usd += result.dropped_usd
+    result.failed_by_version = dict(breaker.by_version)
+    if clock is not None:
+        result.gpu_seconds, result.gpu_usd = clock.seconds, clock.usd
     result.wall_seconds = time.monotonic() - t0
     result.mean_in_flight = tracker.mean
     if tracker.span > 0 and result.mean_in_flight < MIN_IN_FLIGHT:
-        warnings.warn(f"crowd {crowd_id}: mean in-flight {result.mean_in_flight:.1f} < {MIN_IN_FLIGHT} while work "
-                      f"remained; cost per step is several times higher below {MIN_IN_FLIGHT} (pre-reg A2)",
+        warnings.warn(f"crowd {crowd_id}: mean in-flight {result.mean_in_flight:.1f} < {MIN_IN_FLIGHT} model calls "
+                      f"while work remained; cost per step is several times higher below {MIN_IN_FLIGHT} (pre-reg A2)",
                       RuntimeWarning, stacklevel=2)
     try:
         have: dict[str, set[str]] = {}

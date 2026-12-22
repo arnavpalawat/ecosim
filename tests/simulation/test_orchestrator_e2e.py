@@ -34,7 +34,7 @@ def test_six_personas_on_a_and_b(tmp_path):
     out = tmp_path / "crowd.jsonl"
     llm = FakeLLM(script)
     res = asyncio.run(O.run_crowd(STORE, {"A": None, "B": EDIT}, personas, llm=llm, crowd_id="e2e", out_path=out,
-                                  model="fake", prompt_commit="abc1234", seed=3, concurrency=4))
+                                  model="fake", prompt_commit="abc1234", seed=3, concurrency=4, allow_dirty=True))
     assert res.failed == [] and res.stopped is None and len(res.completed) == 12 and res.complete_pairs == 6
     recs = list(read_jsonl(out))
     assert len(recs) == 12 and all(validate_record(r) == [] for r in recs)
@@ -55,5 +55,5 @@ def test_six_personas_on_a_and_b(tmp_path):
 
     # a second run on the same file finds everything done and adds nothing
     res2 = asyncio.run(O.run_crowd(STORE, {"A": None, "B": EDIT}, personas, llm=llm, crowd_id="e2e", out_path=out,
-                                   model="fake", prompt_commit="abc1234", seed=3, concurrency=4))
+                                   model="fake", prompt_commit="abc1234", seed=3, concurrency=4, allow_dirty=True))
     assert len(res2.skipped) == 12 and res2.completed == [] and len(list(read_jsonl(out))) == 12

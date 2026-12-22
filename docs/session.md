@@ -101,7 +101,8 @@ and enter the measured cost in the pre-registration §9.
 ```python
 async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model, prompt_commit,
                     seed=0, concurrency=32, meter=None, allocation="test2", variant="full",
-                    run_session=run_session, session_kwargs=None) -> CrowdResult
+                    run_session=run_session, session_kwargs=None, gpu_usd_per_second=None, allow_dirty=False,
+                    max_failed=10) -> CrowdResult
 ```
 - `versions`: `{"A": None, "B": edit}` (any labels; `None` = the baseline page). The runner applies each edit once
   (`variants.apply`), computes `changed_ids` against the baseline once per affected page, and serves every version for
@@ -116,9 +117,28 @@ async def run_crowd(store, versions, personas, *, llm, crowd_id, out_path, model
   arguments finishes the missing sessions, and never duplicates one.
 - **Failures:** a session that raises a transient LLM or browser error is retried once. A second failure is recorded
   in `CrowdResult.failed` (not written as a session). `BudgetExceeded` stops new sessions from starting, lets none
-  hang, and returns with `stopped="budget"`.
-- `CrowdResult`: `completed`, `skipped`, `failed`, `stopped: None | "budget"`, `usd`, `calls`, `wall_seconds`,
-  `mean_in_flight`.
+  hang, and returns with `stopped="budget"`. **Circuit breaker:** failed sessions (the `failed` list plus records that
+  ended `error`) are counted per version in `failed_by_version`; at `max_failed` (10), or more than 5% of started
+  sessions once 40 have started, the run stops with `stopped="failures"`. Tokens spent by attempts that raised are
+  priced and added to `usd` (`dropped_usd` is that part).
+- **Model calls in flight.** Model calls run on a dedicated `ThreadPoolExecutor(concurrency + 4)` passed to
+  `run_session(executor=...)`; the event loop's default pool (min(32, cpus + 4) threads) would cap concurrency
+  silently. `mean_in_flight` counts **model calls** in flight, not sessions (a session spends time in the browser).
+- **Budget accounting: the cap is enforced on GPU time.** With a `meter`, the run holds `meter.gpu_clock(allocation,
+  gpu_usd_per_second)` for its whole duration (default rate: env `ECOSIM_GPU_USD_PER_SECOND`, else
+  `gpu_usd_per_hour / 3600`). Wall seconds x rate accrue to the allocation (cold start and idle included), each call's
+  tokens are recorded as zero-dollar rows (nothing is counted twice) and the reservation before each call is twice the
+  observed GPU dollars per call (token worst case until 8 calls have finished). Invariant (tested):
+  `meter.spent(allocation)` after a run equals GPU seconds x rate, and `BudgetExceeded` fires before the allocation is
+  crossed by more than the calls in flight. `CrowdResult.gpu_seconds` / `gpu_usd` report it; `usd` stays the
+  token-priced attribution figure. Measured (2.1 smoke): tokens $0.00024 per step, GPU time $0.00064 per step at 10 in
+  flight, $0.00135 with the cold start, which is why tokens alone understate the bill.
+- **Resume safety.** Existing records for sessions the run would skip must match this run's `edit`, `model`,
+  `prompt_commit`, `seed` and `variant`; otherwise `ResumeMismatch` is raised before anything runs.
+- **Run checks.** `model` must equal the client's configured model, and `prompt_commit` must be `git rev-parse --short
+  HEAD` with `ecosim/cognition/prompts.py` and `mental_state.py` unmodified, unless `allow_dirty=True` (tests only).
+- `CrowdResult`: `completed`, `skipped`, `failed`, `failed_by_version`, `stopped: None | "budget" | "failures"`, `usd`,
+  `dropped_usd`, `gpu_seconds`, `gpu_usd`, `calls`, `wall_seconds`, `mean_in_flight`, `complete_pairs`, `not_started`.
 - No browser contexts are leaked on any path.
 
 **Done-when (tests inject a fake `run_session`; no model, no browser needed for most):**
