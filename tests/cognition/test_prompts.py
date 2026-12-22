@@ -779,3 +779,172 @@ def test_system_text_names_where_the_scroll_id_is():
     t = system_text(build())
     assert "square brackets" in t and "scroll_to" in t and "already looked at" in t
     assert "Update the state every turn" in t
+
+
+# --------------------------------------------------------------------------- prompt variants (docs/prompt-dev.md)
+
+PROMPT_VARIANTS = _lookup("PROMPT_VARIANTS")
+prompt_system_text = _lookup("system_text")
+render_history = _lookup("render_history")
+HistoryItem = _lookup("HistoryItem")
+CANDIDATES = [v for v in PROMPT_VARIANTS if v != "control"]
+CONTROL_SYSTEM_SHA16 = "60b7ac5ced065fdf"
+
+
+def scroll(px=None):
+    return HistoryItem(action=Action("scroll_to"), target_role="section", target_name=None, scroll_px=px)
+
+
+def click(name):
+    return HistoryItem(action=Action("click", target="e-00000001"), target_role="link", target_name=name)
+
+
+def mixed_history():
+    return [click("alpha"), scroll(300), scroll(500), scroll(-200), click("bravo"), scroll(120), click("charlie"),
+            scroll(40), scroll(60)]
+
+
+def vbuild(pv, history=None, variant="full", prev=None, persona="default"):
+    persona = fixed_persona() if persona == "default" else persona
+    return build_messages(page_obs(), persona, mixed_history() if history is None else history, prev,
+                          variant=variant, prompt_variant=pv)
+
+
+def test_the_candidate_set_is_the_control_plus_four():
+    assert PROMPT_VARIANTS[0] == "control" and len(PROMPT_VARIANTS) == 5 and len(set(PROMPT_VARIANTS)) == 5
+
+
+@pytest.mark.parametrize("variant", ["full", "no_persona"])
+def test_control_is_byte_identical_to_the_prompt_without_the_parameter(variant):
+    for hist, prev in ((mixed_history(), None), (numbered_history(9), state_with()), ([], None)):
+        a = build_messages(page_obs(), fixed_persona(), hist, prev, variant=variant)
+        b = build_messages(page_obs(), fixed_persona(), hist, prev, variant=variant, prompt_variant="control")
+        assert json.dumps(a) == json.dumps(b)
+    P = importlib.import_module("ecosim.cognition.prompts")
+    assert prompt_system_text("full", "control") == P.SYSTEM_TEXT
+    assert prompt_system_text("no_persona", "control") == P.SYSTEM_TEXT_NO_PERSONA
+
+
+def test_control_system_text_is_pinned():
+    # The live prompt's system text: a change here is a change to the frozen prompt and must be deliberate.
+    import hashlib
+    t = prompt_system_text("full", "control")
+    assert (len(t), hashlib.sha256(t.encode()).hexdigest()[:16]) == (1992, CONTROL_SYSTEM_SHA16)
+
+
+def test_unknown_prompt_variant_is_refused():
+    with pytest.raises(ValueError):
+        vbuild("nope")
+    with pytest.raises(ValueError):
+        prompt_system_text("full", "nope")
+    with pytest.raises(ValueError):
+        prompt_system_text("nope", "control")
+
+
+def test_static_page_changes_four_system_lines_and_nothing_else():
+    c, v = vbuild("control"), vbuild("static_page")
+    assert c[1:] == v[1:], "the page and the tail are untouched"
+    cl, vl = c[0]["content"].split("\n"), v[0]["content"].split("\n")
+    assert len(cl) == len(vl)
+    changed = [i for i, (a, b) in enumerate(zip(cl, vl)) if a != b]
+    assert len(changed) == 4
+    t = v[0]["content"]
+    assert "[below]" not in t and "[above]" not in t and "thinking last" not in t and "every turn" not in t
+    assert "already looked at unless" not in t
+    assert '"--- [s-1a2b3c4d] Title"' in t and "scroll_to" in t and "No earlier state is given" in t
+    assert "not told which part" in t and "not told which sections" in t
+
+
+def test_action_guide_adds_one_system_line_and_nothing_else():
+    c, v = vbuild("control"), vbuild("action_guide")
+    assert c[1:] == v[1:]
+    cl, vl = c[0]["content"].split("\n"), v[0]["content"].split("\n")
+    added = [ln for ln in vl if ln not in cl]
+    assert len(added) == 1 and len(vl) == len(cl) + 1 and [ln for ln in vl if ln in cl] == cl
+    from ecosim.config.action_config import ACTION_TYPES
+    for t in ACTION_TYPES:
+        assert re.search(rf"\b{t}:", added[0]), f"the guide must describe {t}"
+    assert vl.index(added[0]) == next(i for i, ln in enumerate(vl) if "only act on elements" in ln) + 1
+
+
+def test_scroll_runs_changes_only_the_history_block():
+    c, v = vbuild("control"), vbuild("scroll_runs")
+    assert c[:2] == v[:2], "system and page are untouched"
+    cb, vb = c[2]["content"].split("\n\n"), v[2]["content"].split("\n\n")
+    assert len(cb) == len(vb)
+    assert [i for i, (a, b) in enumerate(zip(cb, vb)) if a != b] == [next(i for i, b in enumerate(cb) if b.startswith("So far:"))]
+
+
+def test_scroll_runs_equals_control_when_no_two_scrolls_are_adjacent():
+    for hist in ([], [click("alpha")], [click("alpha"), scroll(100), click("bravo"), scroll(50)], numbered_history(9)):
+        assert vbuild("control", history=hist) == vbuild("scroll_runs", history=hist)
+
+
+def test_replay_is_the_three_changes_together():
+    r = vbuild("replay")
+    assert r[2] == vbuild("scroll_runs")[2] and r[1] == vbuild("control")[1]
+    lines = r[0]["content"].split("\n")
+    static, guide = vbuild("static_page")[0]["content"].split("\n"), vbuild("action_guide")[0]["content"].split("\n")
+    extra = [ln for ln in guide if ln not in vbuild("control")[0]["content"].split("\n")]
+    assert [ln for ln in lines if ln not in extra] == static and [ln for ln in lines if ln in extra] == extra
+
+
+@pytest.mark.parametrize("pv", CANDIDATES)
+def test_candidates_compose_with_no_persona(pv):
+    full, nop = vbuild(pv), vbuild(pv, variant="no_persona")
+    fl, nl = full[0]["content"].split("\n"), nop[0]["content"].split("\n")
+    assert len(fl) == len(nl) + 1 and [ln for ln in fl if ln in nl] == nl
+    assert "description of the person" in [ln for ln in fl if ln not in nl][0]
+    assert "Persona:" in full[2]["content"] and "Persona:" not in nop[2]["content"]
+    assert full[1] == nop[1]
+
+
+@pytest.mark.parametrize("pv", CANDIDATES)
+@pytest.mark.parametrize("pattern", FORBIDDEN)
+def test_candidates_have_no_forbidden_words(pattern, pv):
+    obs = page_obs()
+    text = flat(vbuild(pv)).lower().replace(obs.text.lower(), "")
+    assert not re.search(pattern, text), f"{pv} contains {pattern!r}"
+
+
+@pytest.mark.parametrize("pv", CANDIDATES)
+def test_candidates_keep_the_page_message_and_the_layout(pv):
+    c, v = vbuild("control"), vbuild(pv)
+    assert [m["role"] for m in v] == ["system", "user", "user"] and v[1] == c[1]
+    assert v[2]["content"].endswith(c[2]["content"].split("\n\n")[-1])
+    assert "Previous state: (none)" in v[2]["content"]
+    # the system text of a candidate is the same for every page, persona and history
+    other = build_messages(small_obs("Other"), None, [], None, prompt_variant=pv)
+    assert other[0] == v[0]
+
+
+def test_scroll_run_lines():
+    h = mixed_history()
+    lines = render_history(h, collapse_scrolls=True).split("\n")
+    assert lines == ["So far:", '1. click link "alpha"', "2-4. scrolled 3 times in a row: 800px down, 200px up",
+                     '5. click link "bravo"', "6. scroll_to section", '7. click link "charlie"',
+                     "8-9. scrolled 2 times in a row: 100px down"]
+    assert render_history(h) == render_history(h, collapse_scrolls=False)
+    assert len(render_history(h).split("\n")) == 1 + 1 + 6  # header, "(... earlier)", six steps
+
+
+def test_scroll_run_without_recorded_distance_gives_the_count_only():
+    assert render_history([scroll(), scroll(), scroll(5)], collapse_scrolls=True).split("\n")[1:] == [
+        "1-3. scrolled 3 times in a row"]
+    untyped = [hist_item(Action("scroll_to", target="s-00000001"), "section", "Reviews") for _ in range(2)]
+    assert render_history(untyped, collapse_scrolls=True).split("\n")[1:] == ["1-2. scrolled 2 times in a row"]
+
+
+def test_scroll_runs_keeps_six_lines_and_counts_the_steps_it_leaves_out():
+    h = [click("a"), scroll(10), scroll(10)] + [x for i in range(6) for x in (click(WORDS[i]), scroll(100), scroll(100))]
+    lines = render_history(h, collapse_scrolls=True).split("\n")
+    assert lines[1] == "(… 12 earlier steps)" and len(lines) == 2 + 6
+    assert lines[2].startswith("13. click") and lines[-1].startswith("20-21. scrolled 2 times")
+    # the same six lines now cover nine steps where the control covers six
+    assert render_history(h).split("\n")[1] == "(… 15 earlier steps)"
+
+
+def test_scroll_runs_long_run_is_one_line():
+    h = [click("a")] + [scroll(250) for _ in range(40)]
+    assert render_history(h, collapse_scrolls=True).split("\n") == [
+        "So far:", '1. click link "a"', "2-41. scrolled 40 times in a row: 10,000px down"]

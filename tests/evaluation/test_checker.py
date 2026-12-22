@@ -5,12 +5,19 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from ecosim.evaluation import checker as C
 from ecosim.infrastructure.llm_client import Usage
 from ecosim.infrastructure.spend import BudgetExceeded
+
+
+# run_crowd checks that the prompt commit is the current commit (orchestrator.check_prompt_commit)
+PC = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True,
+                    cwd=Path(__file__).resolve().parent).stdout.strip()
 
 
 def run(coro):
@@ -106,6 +113,106 @@ def test_report_maths_by_version():
     json.dumps(rep)
 
 
+# ---------------------------------------------------------------- review fixes (quick)
+
+def b_rec(i, steps=3, forked_at=None, end="checkout", first=True):
+    r = rec(i, "B", end, first)
+    r["steps"] = [{"step": k} for k in range(steps)]
+    r["forked_from"] = None if forked_at is None else {"session_id": f"c/p{i}/A", "step": forked_at}
+    return r
+
+
+class _NullBrowser:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+def test_relabelled_never_exposed_copies_are_detected_and_left_out_of_the_sample(monkeypatch):
+    never, exposed, plain = b_rec(1, 3, forked_at=3), b_rec(2, 6, forked_at=3), b_rec(3, 3)
+    assert C.is_relabelled_copy(never) and not C.is_relabelled_copy(exposed) and not C.is_relabelled_copy(plain)
+    assert not C.is_relabelled_copy(rec(4, "A"))
+    seen = {}
+
+    async def fake_steps(store, records, **kw):
+        seen["ids"] = [r["session_id"] for r in records]
+        return C.StepCheck()
+    monkeypatch.setattr(C, "check_steps", fake_steps)
+    pop = [b_rec(i, 3, forked_at=3) for i in range(40)] + [b_rec(100 + i, 6, forked_at=3) for i in range(20)] \
+        + [rec(200 + i, "A") for i in range(20)]
+    rep = run(C.check(None, pop, llm=None, frac=0.5, mode="steps", checker_model="m", seed=7, pool="edits (2 files)"))
+    assert rep["sample"]["excluded_relabelled"] == 40 and rep["sample"]["population"] == 40
+    assert not any(i.startswith("c/p") and int(i.split("/p")[1].split("/")[0]) < 40 for i in seen["ids"])
+    assert rep["sample"]["seed"] == 7 and rep["sample"]["frac"] == 0.5 and rep["sample"]["mode"] == "steps"
+    assert rep["sample"]["pool"] == "edits (2 files)"
+    assert "excluded_relabelled: 40" in C.render_markdown(rep) and "seed: 7" in C.render_markdown(rep)
+
+
+def test_a_browser_exception_in_one_session_does_not_lose_the_others(monkeypatch):
+    async def fake_session(env, rec, llm, **kw):
+        if rec["session_id"].endswith("p1/A"):
+            raise RuntimeError("page crashed")
+        return C.SessionStepCheck(rec["session_id"], rec["page_version"],
+                                  steps=[{"step": 0, "crowd_type": "click_other", "checker_type": "click_other",
+                                          "type_match": True, "exact_match": True}])
+    monkeypatch.setattr(C, "_check_session", fake_session)
+    recs = [rec(i, "A") for i in range(4)]
+    sc = run(C.check_steps(None, recs, llm=None, concurrency=2, browser_factory=_NullBrowser, apply_fn=lambda *a: None))
+    assert len(sc.sessions) == 3 and [f["session_id"] for f in sc.failed] == ["c/p1/A"]
+    assert "RuntimeError: page crashed" in sc.failed[0]["error"]
+    rep = C.agreement_report(sc, checker_model="m")
+    assert rep["steps"]["all"]["sessions"] == 3 and rep["failed"][0]["session_id"] == "c/p1/A"
+    assert "Sessions that raised (1" in C.render_markdown(rep)
+
+
+def test_outcome_mode_also_collects_a_sessions_exception(monkeypatch):
+    calls = []
+
+    async def fake_run_session(browser, llm, persona, cfg, **kw):
+        calls.append(cfg.seed)
+        if cfg.seed == 1:
+            raise RuntimeError("boom")
+        return {"outcome": {"end": "leave", "first_step": False, "add_to_cart": False},
+                "usage": {"calls": 1, "usd": 0.0}, "steps": [{}]}
+    recs = []
+    for i in range(3):
+        r = rec(i, "A")
+        r.update(seed=i, persona=None, edit=None, entry_path="/index.html", variant="full")
+        r["outcome"].update(add_to_cart=False)
+        recs.append(r)
+
+    async def no_changed(*a):
+        return None
+    monkeypatch.setattr("ecosim.simulation.orchestrator.compute_changed_ids", no_changed)
+    store = type("S", (), {"slug": "x"})()
+    oc = run(C.check_outcomes(store, recs, llm=None, model="m", prompt_commit="p", concurrency=1,
+                              browser_factory=_NullBrowser, apply_fn=lambda *a: type("V", (), {"url": "http://x",
+                              "close": lambda self: None})(), run_session=fake_run_session))
+    assert len(oc.rows) == 2 and len(oc.failed) == 1 and oc.failed[0]["session_id"] == "c/p1/A"
+
+
+def test_the_cli_takes_seed_fraction_mode_and_pool_and_refuses_unfinished_stages(tmp_path, capsys, monkeypatch):
+    def plain(path):
+        return [json.loads(x) for x in open(path) if x.strip()]
+    monkeypatch.setattr("ecosim.simulation.episode_logger.read_jsonl", plain)
+    base = [rec(i, "A") for i in range(30)]
+    edit = [b_rec(100 + i, 3, forked_at=3) for i in range(10)] + [b_rec(200 + i, 6, forked_at=3) for i in range(10)]
+    (tmp_path / "baseline.jsonl").write_text("".join(json.dumps(r) + "\n" for r in base))
+    (tmp_path / "baseline.done.json").write_text("{}")
+    (tmp_path / "edit-x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in edit))
+    with pytest.raises(SystemExit, match="edit-x.done.json"):
+        C.load_pool(tmp_path, "baseline,edits")                                  # an unfinished stage is not sampled
+    (tmp_path / "edit-x.done.json").write_text("{}")
+    recs, used = C.load_pool(tmp_path, "baseline,edits")
+    assert len(recs) == 50 and len(used) == 2
+    assert C.main(["--dir", str(tmp_path), "--pool", "baseline,edits", "--checker-model", "m", "--dry-run",
+                   "--sample-seed", "3", "--fraction", "0.5", "--mode", "both"]) == 0
+    out = capsys.readouterr().out
+    assert "10 relabelled never-exposed copies excluded" in out and "seed 3, fraction 0.5, mode both" in out
+
+
 # ---------------------------------------------------------------- the real browser (slow)
 
 slow = pytest.mark.slow
@@ -122,7 +229,7 @@ def crowd(tmp_path_factory):
     store = load_store("tamsin-hollow")
     out = tmp_path_factory.mktemp("crowd") / "crowd.jsonl"
     run(O.run_crowd(store, {"A": None}, sample(3, 0), llm=FakeLLM(lambda pg, n: shopper(pg)), crowd_id="chk",
-                    out_path=out, model="fake", prompt_commit="abc1234", seed=3, concurrency=3))
+                    out_path=out, model="fake", prompt_commit=PC, seed=3, concurrency=3))
     recs = list(read_jsonl(out))
     assert len(recs) == 3 and all(r["outcome"]["end"] == "checkout" for r in recs)
     return store, recs
@@ -213,14 +320,14 @@ def test_free_running_outcomes(crowd):
     store, recs = crowd
     from tests.policy.test_llm_policy import FakeLLM, shopper
     oc = run(C.check_outcomes(store, recs, llm=FakeLLM(lambda pg, n: shopper(pg)), model="fake-checker",
-                              prompt_commit="abc1234", concurrency=3))
+                              prompt_commit=PC, concurrency=3))
     assert len(oc.rows) == 3 and oc.stopped is None and oc.steps == 21
     rep = C.agreement_report(None, oc, checker_model="fake-checker")
     assert rep["outcomes"]["all"]["all_three"]["k"] == 3 and rep["outcomes"]["A"]["end"]["rate"] == 1.0
     # a checker that leaves at once disagrees on everything that matters
     oc2 = run(C.check_outcomes(store, recs, llm=FakeLLM(lambda pg, n: {"state": {"stage": "explore", "beliefs": [],
               "doubts": [], "intention": "x"}, "action": {"type": "leave"}}), model="fake-checker",
-              prompt_commit="abc1234", concurrency=3))
+              prompt_commit=PC, concurrency=3))
     assert C.agreement_report(None, oc2, checker_model="m")["outcomes"]["all"]["end"]["k"] == 0
 
 
@@ -229,3 +336,188 @@ def test_check_contract_end_to_end(crowd):
     store, recs = crowd
     rep = run(C.check(store, recs, llm=checker_llm(), frac=0.5, mode="steps", checker_model="fake", concurrency=2))
     assert rep["sample"]["population"] == 3 and rep["sample"]["sampled"] >= 1 and rep["steps"]["all"]["steps"] >= 7
+
+
+# ---------------------------------------------------------------- shopper memory (the seen block)
+
+def _stub_replay(monkeypatch, observations):
+    """``_check_session`` on canned observations: no browser. Every step is a ``read``, the last a ``leave``."""
+    from types import SimpleNamespace as NS
+    from ecosim.config.action_config import Action
+    from ecosim_fakes import STATE, FakeLLM, act
+    # ``_check_session`` imports this lazily; import it now, before the patches below, or a first import inside the
+    # patched window would bind the stubs into ``llm_policy`` (``from ... import read``) for the rest of the process
+    import ecosim.policy.llm_policy  # noqa: F401
+    queue = list(observations)
+
+    async def read(page):
+        return queue.pop(0)
+
+    async def can_go_back(page):
+        return False
+
+    async def execute(page, action, obs, store=None):
+        return NS(info=NS(error=None, target_role=None, target_name=None, navigated=False), obs=obs)
+
+    async def closed():
+        return None
+
+    async def server(rec):
+        return NS(url="http://shop.test")
+
+    async def open_page(url):
+        return NS(close=closed)
+    monkeypatch.setattr("ecosim.world.page_reader.read", read)
+    monkeypatch.setattr("ecosim.world.transitions.can_go_back", can_go_back)
+    monkeypatch.setattr("ecosim.world.transitions.execute", execute)
+    n = len(observations)
+    steps = [{"obs_hash": o.obs_hash, "state": STATE, "metric_type": "leave" if k == n - 1 else "read",
+              "action": Action(type="leave" if k == n - 1 else "read").to_dict()} for k, o in enumerate(observations)]
+    rec = {"session_id": "c/p0/A", "page_version": "A", "persona": None, "seed": 5, "variant": "full",
+           "entry_path": "/index.html", "edit": None, "forked_from": None, "steps": steps}
+    env = NS(store=None, server=server, browser=NS(open_page=open_page))
+    llm = FakeLLM(lambda pg, k: act(type="read"))
+
+    def go(**over):
+        del llm.calls[:]
+        queue[:] = list(observations)
+        sc = run(C._check_session(env, {**rec, **over}, llm, meter=None, allocation="test2", max_tokens=700,
+                                  temperature=0.0, skip_copied=True, stop=asyncio.Event()))
+        assert sc.mismatch is None
+        return [c["messages"] for c in llm.calls]
+    return go
+
+
+def _index_obs():
+    from ecosim.world.page_reader import read_html
+    root = Path(__file__).resolve().parents[2] / "stores" / "tamsin-hollow"
+    obs = read_html((root / "index.html").read_text(encoding="utf-8"), url="http://shop.test/index.html")
+    heads = [s.heading for s in obs.sections if s.heading]
+    assert len(heads) >= 3 and len(set(heads)) == len(heads)
+    return obs, heads
+
+
+def _in_view(obs, *headings):
+    """``obs`` as a layout-mode observation with exactly the sections under ``headings`` in view."""
+    from dataclasses import replace
+    return replace(obs, mode="layout", sections=[replace(s, in_view=s.heading in headings) for s in obs.sections])
+
+
+def test_check_session_feeds_the_shopper_memory_tracker(monkeypatch):
+    """The replay observes each page read before that step's prompt, as ``run_session`` does: the checker's prompt
+    remembers what was in view at earlier steps, and equals ``build_messages`` with a tracker fed in that order."""
+    from ecosim.cognition.mental_state import MentalState
+    from ecosim.cognition.prompts import HistoryItem, SeenTracker, build_messages
+    from ecosim.config.action_config import Action
+    from ecosim_fakes import STATE
+    obs, heads = _index_obs()
+    first, mid, last = heads[0], heads[1], heads[-1]
+    seq = [_in_view(obs, first), _in_view(obs, last), _in_view(obs, mid)]
+    go = _stub_replay(monkeypatch, seq)
+    got = go()
+    assert len(got) == 3
+    blocks = [m[2]["content"] for m in got]
+    assert f"On this page you have already looked at: {first}." in blocks[0]
+    # step 1: the first heading has scrolled out of view, and is remembered
+    assert f"On this page you have already looked at: {first}; {last}." in blocks[1]
+    assert "Not yet looked at: " in blocks[1] and mid in blocks[1].split("Not yet looked at: ")[1].split("\n")[0]
+    assert all("Pages visited: this page." in b for b in blocks)
+    # the same thing, said as the contract: a tracker fed read-by-read, this step's read included
+    seen, history, state = SeenTracker(), [], None
+    for k, o in enumerate(seq):
+        seen.observe(o)
+        assert got[k] == build_messages(o, None, history, state, variant="full", seen=seen)
+        history.append(HistoryItem(Action(type="read"), None, None, False, None))
+        state = MentalState.from_dict(STATE)
+    # a forked session's copied steps are not asked, but what they showed is still remembered
+    forked = go(forked_from={"session_id": "c/p0/A", "step": 2})
+    assert len(forked) == 1 and forked[0] == got[2]
+    assert all(h in forked[0][2]["content"].split("already looked at: ")[1].split("\n")[0] for h in (first, mid, last))
+
+
+def test_static_mode_replay_has_no_seen_block(monkeypatch):
+    obs, _ = _index_obs()
+    assert obs.mode == "static"
+    got = _stub_replay(monkeypatch, [obs, obs])()
+    assert len(got) == 2
+    assert not any("Pages visited" in m[2]["content"] or "looked at" in m[2]["content"] for m in got)
+
+
+def _scrolling_shopper(pg, n):
+    """The scripted shopper, as a pure function of the page: scrolls the home page once (so what was in view changes
+    within a page), reads the vague-CTA edit's 'Continue' as 'Add to cart', and leaves if the product link is gone."""
+    import re
+    from ecosim_fakes import act, shopper
+    if pg.path == "/index.html":
+        m = re.search(r"^--- \[(s-[0-9a-f]+)\] Shop by category \[below\]$", pg.text, re.M)
+        if m:
+            return act(type="scroll_to", target=m.group(1))
+    if pg.path == "/collections/wall-art.html" and pg.find("link", href="/products/dune-gradient-print.html")[0] is None:
+        return act(type="leave")
+    pg.els = [(i, r, "Add to cart" if (r, n_) == ("button", "Continue") else n_, v, h) for i, r, n_, v, h in pg.els]
+    return shopper(pg)
+
+
+@slow
+@pytest.mark.parametrize("edit_name", ["vague-cta", "drop-link"])
+def test_rebuilt_prompt_is_byte_identical_to_the_session_loops(tmp_path, edit_name):
+    """Sessions recorded by the real session loop (A from scratch, B forked from A by ``compare_edit``): at every
+    step the checker asks, its messages and schema are exactly the ones the loop sent the crowd model."""
+    pytest.importorskip("playwright")
+    from ecosim.policy.llm_policy import stable_hash
+    from ecosim.profile.profile_sampler import sample
+    from ecosim.simulation import baseline as BL
+    from ecosim.simulation.episode_logger import read_jsonl
+    from ecosim.world import variants as V
+    from ecosim.world.store import load_store
+    from ecosim_fakes import FakeLLM
+    store = load_store("tamsin-hollow")
+    if edit_name == "vague-cta":
+        edit = V.load_edit(store.root / "edits" / "vague-cta.edit.js")
+    else:
+        edit = V.parse_edit(
+            '/* ecosim-edit\n{"name": "drop-link", "kind": "defect", "expected": "worse", "pages": '
+            '["/collections/*.html"], "description": "test: removes the product link the scripted shopper uses"}\n*/\n'
+            'var a = document.querySelector(\'a[href="/products/dune-gradient-print.html"]\'); if (a) a.remove();\n')
+
+    def unsafe(s, e):
+        return V.apply(s, e, allow_unsafe=True)
+    kw = dict(model="fake", prompt_commit=PC, allow_dirty=True)
+    a_path, b_path = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    a_llm, b_llm = FakeLLM(_scrolling_shopper), FakeLLM(_scrolling_shopper)
+    res = run(BL.record_baseline(store, sample(2, 0), llm=a_llm, crowd_id="mem", out_path=a_path, seed=3,
+                                 concurrency=2, **kw))
+    assert res.failed == []
+    summ = run(BL.compare_edit(store, edit, a_path, llm=b_llm, out_path=b_path, concurrency=2, apply_fn=unsafe, **kw))
+    assert summ.failed == [] and summ.forked == 2
+    a_recs, b_recs = list(read_jsonl(a_path)), list(read_jsonl(b_path))
+    assert len(a_recs) == len(b_recs) == 2 and len({r["seed"] for r in a_recs}) == 2
+
+    def sent(llm):                       # the loop's calls by seed: (session seed, step, attempt 1); no retries here
+        return {c["seed"]: c for c in llm.calls}
+
+    compared = 0
+    for recs, loop_llm, edits in ((a_recs, a_llm, None), (b_recs, b_llm, {edit.name: edit})):
+        chk = FakeLLM(_scrolling_shopper)
+        sc = run(C.check_steps(store, recs, llm=chk, edits=edits, concurrency=2, apply_fn=unsafe))
+        assert sc.failed == [] and [(s.session_id, s.mismatch, s.excluded) for s in sc.sessions
+                                    if s.mismatch or s.excluded] == []
+        loop, mine = sent(loop_llm), sent(chk)
+        assert len(mine) == len(chk.calls) == len(loop) == len(loop_llm.calls)   # every loop call is checked, once
+        for r in recs:
+            k = r["forked_from"]["step"] if r.get("forked_from") else 0
+            assert (k > 0) == (recs is b_recs) and k < len(r["steps"])
+            for i in range(k, len(r["steps"])):
+                crowd, checker = loop[stable_hash(r["seed"], i, 1)], mine[stable_hash(r["seed"], i)]
+                assert checker["messages"] == crowd["messages"], (r["session_id"], i)
+                assert [m["content"].encode() for m in checker["messages"]] == \
+                    [m["content"].encode() for m in crowd["messages"]]
+                assert checker["schema"] == crowd["schema"]
+                compared += 1
+            last = loop[stable_hash(r["seed"], len(r["steps"]) - 1, 1)]["messages"][2]["content"]
+            if recs is b_recs:           # the forked session's own prompts carry the replayed prefix's memory
+                assert "Pages visited: Tamsin Hollow | Home decor; " in last
+    assert compared == len(a_llm.calls) + len(b_llm.calls) > 0
+    # the home page was scrolled, so its second prompt remembers a section that the scroll moved out of view or kept
+    home2 = sent(a_llm)[stable_hash(a_recs[0]["seed"], 1, 1)]["messages"][2]["content"]
+    assert "Shop by category" in home2.split("already looked at: ")[1].split("\n")[0]

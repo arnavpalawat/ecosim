@@ -86,7 +86,7 @@ one-sided exact McNemar at alpha 0.05/3, inflated by 10%, clamped to 100..250. I
 difference of 0, margin 5 points, inflated by 10%, clamped to 100..300. `underpowered`: the inflated count exceeded the cap.
 
 ### 4b (`mechanical_check`, `defect_test`, `defect_family`)
-One-sided exact McNemar, B lower, on `first_step`. The mechanical check is tested alone at 0.05 (a fixed 100 pairs).
+One-sided exact McNemar, B lower, on `first_step`. The mechanical check is tested alone at 0.05 (a fixed 100 pairs) and, by amendment A6, on the **add-to-cart rate**, not first step: `remove-add-to-cart` removes only that button, while first step also counts option selects and checkout controls, which remain. The report names the outcome used and why.
 The three behavioural defects are one Holm family at 0.05. A rate that moved the wrong way is called out.
 
 ### 4c (`invariance_family`, `invariance_test`)

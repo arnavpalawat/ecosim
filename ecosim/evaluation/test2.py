@@ -15,15 +15,29 @@ Executes ``docs/PREREGISTRATION.md`` section 4 literally (and amendments A2 to A
 
 Design rules (the tests pin them down):
 
-* **Every edit sees the same personas in the same order**: the baseline file's own order, taken from the front
-  (``compare_edit(n_pairs=k)`` takes the first k baseline sessions). The 100-pair pilot of one edit is the first 100
-  personas of every other edit's pilot.
+* **Every edit sees the same personas in the same order**: the SAMPLED order, which is the ``persona_ids`` list in
+  the baseline's identity file (never the file's completion order; ``compare_edit(n_pairs=k)`` takes the first k of
+  it). The 100-pair pilot of one edit is the first 100 personas of every other edit's pilot. Each finished stage's
+  ``.done.json`` records the exact persona ids it attempted (``persona_ids``) and the scorer scores exactly those;
+  a session on disk for any other persona is an error (A6).
 * **Stage outputs.** Each stage writes its own JSONL under ``out_dir`` and, when finished, ``<stage>.done.json``.
+  The marker is written ONLY when the stage finished with zero failed sessions and its requested count (A6);
+  otherwise ``<stage>.incomplete.json`` records the counts, the stage is never scored, and a re-run retries it.
   A re-run skips finished stages and resumes an unfinished one from its JSONL (the underlying runners skip session
   ids already on disk). A finished stage is never re-run.
-* **Budget.** Before each stage its worst-case cost (pairs at the cap, measured dollars per session once the baseline
-  exists, reuse factor 0.5 for edit stages) is compared with what is left in the ``test2`` allocation. If it does not
-  fit the run stops with ``needs_amendment`` and the pre-registered section 0 fallback is only *suggested*: scope is
+* **Re-runs use the baseline's own personas** (built from the baseline records, not a fresh sample). The baseline's
+  identity file stores a hash of the goals file and the persona seed; the runner refuses to continue if the current
+  goals file hashes differently.
+* **Provenance.** ``run_log.jsonl`` (append-only) records every invocation; each ``.done.json`` records the commit;
+  the runner refuses to start if a served page's ``page_hash`` differs from the edit manifest's.
+* **Prompt freeze.** Before any model stage the real backend runs ``tools/freeze_prompt.py``'s verification
+  (``check_prompt_freeze``). ``docs/frozen_prompt.json`` present and drifted: refused, naming what drifted. Absent:
+  refused unless ``Test2Config.dev`` (``--dev``). A dev invocation is labelled in ``run_log.jsonl``; every stage any
+  part of which ran in one carries ``"dev": true`` in its marker for good, and a report with such a stage never
+  says the go criteria pass.
+* **Budget.** Before each stage the CUMULATIVE worst case (this stage and every unfinished stage after it: pairs at the
+  cap, measured GPU dollars per session once the baseline exists, reuse factor 0.5 for edit stages) is compared with
+  what is left in the ``test2`` allocation (which already has the spend subtracted). If it does not fit the run stops with ``needs_amendment`` and the pre-registered section 0 fallback is only *suggested*: scope is
   never cut silently. ``BudgetExceeded`` inside a stage marks it incomplete and writes a partial report that says so.
   Incomplete stages are never scored.
 * **Sample size** uses ``stopping.run_pilot_then_fixed``; the pilot sees pairs as ``(first_step A, first_step B)``
@@ -34,9 +48,16 @@ Design rules (the tests pin them down):
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
+import hashlib
+import importlib.util
+import io
 import json
 import subprocess
+import sys
 import time
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -64,7 +85,12 @@ PLANNING_USD_PER_STEP = 0.0003   # A2
 GPU_USD_PER_STEP = 0.00027       # 2.1: GPU time per step at 16 calls in flight ($0.00020 at 48); $0.00064 at 10 (2.5)
 SMOKE_GPU_USD_PER_STEP = 0.00064 # 2.5 smoke: what GPU time cost when only 10 calls were in flight (below the floor)
 REUSE_FACTOR = 0.5               # 3.2: an edited re-run costs about half of a from-scratch B run
+REUSE_CASES = ((0.5, "measured on a test edit (3.2)"),
+               (1.0, "an early-exposure defect re-runs almost the whole session"))
 DEFAULT_STEPS = 15
+RUN_LOG = "run_log.jsonl"
+DEV_LABEL = "DEV RUN: NOT A PRE-REGISTERED RESULT"
+REPO = Path(__file__).resolve().parents[2]
 METER_STEP = {"prompt_tokens": 4000, "cached_tokens": 2400, "completion_tokens": 300}   # spend.py's typical step
 
 # The frozen goal list is stores/tamsin-hollow/goals.json (a data file, frozen by its commit before the run).
@@ -109,6 +135,7 @@ class Test2Config:
     allocation: str = ALLOCATION
     n_boot: int = 10000             # paired-bootstrap resamples (tests lower it)
     edits: Optional[tuple] = None   # run only these edits (tiny test configurations); None = all seven
+    dev: bool = False               # --dev: allow a run with no docs/frozen_prompt.json (labelled; never a GO)
 
     @property
     def defect_cap(self) -> int:
@@ -142,6 +169,7 @@ class Plan:
     remaining: float
     gpu_usd_per_step: float = GPU_USD_PER_STEP
     sensitivity: dict = field(default_factory=dict)
+    reuse_cases: list = field(default_factory=list)   # [{reuse, why, usd_plan, usd_tokens, usd_gpu, worst, fits, left}]
 
     @property
     def total_calls(self) -> float:
@@ -175,7 +203,7 @@ class Plan:
              f"figure) and ${self.meter_step_usd:.6f} per step at the meter's own prices ({METER_STEP['prompt_tokens']} "
              f"prompt tokens, {METER_STEP['cached_tokens']} cached, {METER_STEP['completion_tokens']} completion) and "
              f"${self.gpu_usd_per_step:g} per step of GPU time at 16 or more calls in flight (2.1: $0.00027 at 16, "
-             f"$0.00020 at 48; the real bill, which the budget meter is being changed to charge). "
+             f"$0.00020 at 48; the real bill, which the budget meter charges). "
              f"An edited re-run costs {c.reuse_factor:g} of a from-scratch session (3.2). Worst case = every pair "
              "count at its cap.", "",
              f"{'stage':<26}{'worst pairs':>12}{'step-equiv':>12}{'calls':>10}{'$ @plan':>9}{'$ @tokens':>10}{'$ @GPU':>8}"]
@@ -187,6 +215,20 @@ class Plan:
         L += ["", f"Allocation {c.allocation!r}: ${self.remaining:.2f} available. Worst case "
                   f"${self.worst:.2f}: "
                   + ("FITS." if self.fits else "DOES NOT FIT: a pre-registered section 0 fallback needs an amendment.")]
+        L += ["", f"Reuse factor: the share of a from-scratch session an edited re-run still costs. Two cases, each "
+                  f"against the ${self.remaining:.2f} available (what is left over is what the checker tier can spend "
+                  "from the same allocation):"]
+        for rc in self.reuse_cases:
+            L.append(f"  reuse {rc['reuse']:g} ({rc['why']}): worst case ${rc['worst']:.2f} "
+                     f"(${rc['usd_plan']:.2f} at the planning figure, ${rc['usd_tokens']:.2f} at token prices, "
+                     f"${rc['usd_gpu']:.2f} at GPU time): "
+                     + (f"FITS, ${rc['left']:.2f} left for the checker." if rc["fits"] else
+                        f"DOES NOT FIT, ${-rc['left']:.2f} over; nothing is left for the checker and a "
+                        "pre-registered section 0 fallback needs an amendment.")
+                     + f" On GPU time alone (the real bill): "
+                     + (f"fits, ${self.remaining - rc['usd_gpu']:.2f} left." if rc["usd_gpu"] <= self.remaining + 1e-9
+                        else f"does not fit, ${rc['usd_gpu'] - self.remaining:.2f} over."))
+        L.append("")
         for name, (usd, fits) in self.sensitivity.items():
             L.append(f"  {name}: ${usd:.2f} ({'fits' if fits else 'does not fit'})")
         return "\n".join(L)
@@ -226,6 +268,12 @@ def plan_test2(cfg: Test2Config, *, remaining: Optional[float] = None, prices: O
     ms = _meter_step_usd(prices)
     plan = Plan(cfg, _costs(cfg, cfg.steps_per_session, cfg.usd_per_step, ms), cfg.steps_per_session,
                 cfg.usd_per_step, ms, remaining)
+    for reuse, why in REUSE_CASES:
+        rows = _costs(cfg, cfg.steps_per_session, cfg.usd_per_step, ms, reuse=reuse)
+        up, ut, ug = (sum(r.usd_planning for r in rows), sum(r.usd_meter for r in rows), sum(r.usd_gpu for r in rows))
+        worst = max(up, ut, ug)
+        plan.reuse_cases.append({"reuse": reuse, "why": why, "usd_plan": up, "usd_tokens": ut, "usd_gpu": ug,
+                                 "worst": worst, "fits": worst <= remaining + 1e-9, "left": remaining - worst})
     for label, kw in (("sensitivity: 20 steps per session (the 2.5 smoke measurement)",
                        dict(steps=20.0, reuse=None)),
                       ("sensitivity: no reuse, every edit from scratch (reuse factor 1.0)",
@@ -282,10 +330,28 @@ class LiveBackend:
                 "completed": len(res.completed), "skipped": len(res.skipped), "usd": res.usd, "calls": res.calls,
                 "mean_in_flight": res.mean_in_flight, "wall_seconds": res.wall_seconds}
 
-    async def record_baseline(self, personas, out_path, crowd_id: str) -> dict:
+    def served_hashes(self) -> dict:
+        """The ``page_hash`` of every page and edit the frozen manifest lists, computed from the store now (the same
+        function the session logs use), for the runner's start-up comparison with the manifest."""
+        from ecosim.world import variants
+        m = json.loads((self.store.root / "edits" / "manifest.json").read_text())
+        out = {"baseline": {p: variants.page_hash(self.store, None, p) for p in m["baseline_page_hashes"]}, "edits": {}}
+        for e in m["edits"]:
+            ed = variants.load_edit(self.store.root / "edits" / f"{e['name']}.edit.js")
+            out["edits"][e["name"]] = {"edit_sha256": ed.content_hash,
+                                       "page_hashes": {p: variants.page_hash(self.store, ed, p) for p in e["pages"]}}
+        return out
+
+    def prompt_freeze(self, dev: bool = False) -> dict:
+        """The runner's start-up check that the prompt is the frozen one (see ``check_prompt_freeze``)."""
+        return check_prompt_freeze(dev)
+
+    async def record_baseline(self, personas, out_path, crowd_id: str, stamp: Optional[dict] = None) -> dict:
+        """``stamp`` (goals hash, persona seed) goes into the baseline's identity file before the first session runs,
+        and a resume under a different stamp is refused (``baseline.record_baseline(extra_meta=...)``)."""
         from ecosim.simulation import baseline
         res = await baseline.record_baseline(self.store, personas, crowd_id=crowd_id, out_path=out_path,
-                                             seed=SESSION_SEED, **self._kw())
+                                             seed=SESSION_SEED, extra_meta=stamp, **self._kw())
         return self._crowd(res)
 
     async def rerun(self, personas, out_path, crowd_id: str, seed: int) -> dict:
@@ -338,8 +404,101 @@ def _git(*args: str) -> str:
         return "unknown"
 
 
+def _dirty_code() -> bool:
+    """Is the CODE dirty? ``results/`` (this run's own output) and ``data/`` (the spend ledger) are ignored: writing
+    them must not make every report say the tree is dirty."""
+    out = _git("status", "--porcelain", "--", ".", ":(exclude)results", ":(exclude)data")
+    return out == "unknown" or bool(out)
+
+
 def _usd_of(recs: list[dict]) -> tuple[float, int]:
     return sum((r.get("usage") or {}).get("usd", 0.0) for r in recs), sum((r.get("usage") or {}).get("calls", 0) for r in recs)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _atomic(path: Path, obj: Any) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2, sort_keys=True, default=str) + "\n")
+    tmp.replace(path)
+
+
+def _balance(meter, allocation: str) -> Optional[dict]:
+    """The ledger's view of the allocation: {spent, remaining}, or None without a (full) meter."""
+    if meter is None:
+        return None
+    try:
+        t = meter.totals()[allocation]
+        return {"spent": t.get("spent"), "remaining": t.get("remaining")}
+    except Exception:
+        return None
+
+
+def _freeze_tool():
+    """``tools/freeze_prompt.py`` as a module (``tools/`` is not a package; the tool is standard library only)."""
+    spec = importlib.util.spec_from_file_location("ecosim_tools_freeze_prompt", REPO / "tools" / "freeze_prompt.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_prompt_freeze(dev: bool = False, root: Optional[Path] = None) -> dict:
+    """Is what the model sees still what was frozen? Returns ``{"state": "frozen", "commit", "content_hash"}``, or
+    ``{"state": "dev"}`` when there is no freeze record and ``dev`` allows running anyway. Raises ``Test2Error`` when
+    the record exists and anything drifted (the message names each drifted file, symbol or setting; ``dev`` does not
+    excuse drift), or when there is no record and ``dev`` is false."""
+    fp = _freeze_tool()
+    root = Path(root) if root is not None else REPO
+    path = root / fp.FROZEN_PATH
+    if not path.is_file():
+        if not dev:
+            raise Test2Error(f"{fp.FROZEN_PATH} not found: the prompt is not frozen. Freeze it first "
+                             "(python3 tools/freeze_prompt.py freeze), or pass --dev for a development run "
+                             "(labelled in the run log and the report; its report can never say the go criteria pass)")
+        return {"state": "dev", "why": f"no {fp.FROZEN_PATH}"}
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = fp.cmd_verify(root)
+        rec = json.loads(path.read_text())
+        frozen = {"state": "frozen", "commit": rec["commit"], "content_hash": rec["content_hash"]}
+    except (fp.FreezeError, ValueError, KeyError, TypeError, OSError) as e:
+        raise Test2Error(f"cannot verify the prompt freeze ({fp.FROZEN_PATH}): {type(e).__name__}: {e}; "
+                         "refusing to run") from None
+    if rc != 0:
+        raise Test2Error("the prompt or its settings differ from the freeze; refusing to run. "
+                         + " ".join(err.getvalue().split()))
+    return frozen
+
+
+def goals_sha256() -> str:
+    return "sha256:" + hashlib.sha256((REPO / "stores" / STORE_SLUG / "goals.json").read_bytes()).hexdigest()
+
+
+def read_run_log(out_dir) -> list[dict]:
+    p = Path(out_dir) / RUN_LOG
+    if not p.exists():
+        return []
+    return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+
+
+def redrawn_stages(events: list[dict]) -> list[dict]:
+    """Stages whose files shrank or disappeared between two logged snapshots: deleted and re-drawn. Each event holds
+    ``stage_files`` = {stage: {"records": n, "done": bool}} taken at the start and the end of an invocation."""
+    out, last = [], {}
+    for ev in events:
+        snap = ev.get("stage_files")
+        if snap is None:
+            continue
+        for st, now in snap.items():
+            was = last.get(st)
+            if was and (now["records"] < was["records"] or (was["done"] and not now["done"])):
+                out.append({"stage": st, "time": ev.get("time"), "records_before": was["records"],
+                            "records_after": now["records"], "was_done": was["done"], "is_done": now["done"]})
+        last = {**last, **snap}
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -347,12 +506,15 @@ def _usd_of(recs: list[dict]) -> tuple[float, int]:
 # ---------------------------------------------------------------------------------------------------------------
 
 class _Run:
-    def __init__(self, cfg: Test2Config, backend, *, remaining_fn: Callable[[], float], log: Callable[[str], None]):
-        self.cfg, self.backend, self.remaining_fn, self.log = cfg, backend, remaining_fn, log
+    def __init__(self, cfg: Test2Config, backend, *, remaining_fn: Callable[[], float], log: Callable[[str], None],
+                 meter=None):
+        self.cfg, self.backend, self.remaining_fn, self.log, self.meter = cfg, backend, remaining_fn, log, meter
         self.dir = Path(cfg.out_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.personas = sample(cfg.n_baseline, PERSONA_SEED, load_goals())
         self.baseline_path = self.dir / "baseline.jsonl"
+        self.commit = _git("rev-parse", "HEAD")
+        self.dev = False                # set by run_test2: this invocation runs without a frozen prompt
         from ecosim.simulation import episode_logger
         self._read = episode_logger.read_jsonl
 
@@ -363,71 +525,210 @@ class _Run:
     def marker(self, stage: str) -> Path:
         return self.dir / (stage.replace(":", "-") + ".done.json")
 
+    def incomplete_marker(self, stage: str) -> Path:
+        return self.dir / (stage.replace(":", "-") + ".incomplete.json")
+
+    def spend_file(self, stage: str) -> Path:
+        return self.dir / (stage.replace(":", "-") + ".spend.json")
+
     def done(self, stage: str) -> Optional[dict]:
         p = self.marker(stage)
         return json.loads(p.read_text()) if p.exists() else None
 
+    def incomplete(self, stage: str) -> Optional[dict]:
+        p = self.incomplete_marker(stage)
+        return json.loads(p.read_text()) if p.exists() else None
+
     def finish(self, stage: str, summary: dict) -> None:
-        tmp = self.marker(stage).with_suffix(".tmp")
-        tmp.write_text(json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n")
-        tmp.replace(self.marker(stage))
+        _atomic(self.marker(stage), summary)
+        self.incomplete_marker(stage).unlink(missing_ok=True)
+
+    def mark_incomplete(self, stage: str, why: str, summary: dict) -> None:
+        _atomic(self.incomplete_marker(stage), {"stage": stage, "incomplete": True, "why": why, "time": _now(),
+                                                "commit": self.commit, **summary})
+
+    def dev_stages(self) -> list[str]:
+        """Stages any part of which ran in a dev invocation (their done or incomplete marker says so)."""
+        return [s for s, *_ in _stage_list(self.cfg)
+                if (self.done(s) or {}).get("dev") or (self.incomplete(s) or {}).get("dev")]
 
     def records(self, stage: str) -> list[dict]:
         p = self.jsonl(stage)
         return list(self._read(p)) if p.exists() else []
 
+    def stage_files(self) -> dict:
+        return {s: {"records": len(self.records(s)), "done": self.done(s) is not None}
+                for s, *_ in _stage_list(self.cfg)}
+
+    def log_event(self, event: str, **kw) -> None:
+        line = json.dumps({"event": event, "time": _now(), **kw}, default=str, sort_keys=True) + "\n"
+        with open(self.dir / RUN_LOG, "a") as f:        # append-only: never rewritten
+            f.write(line)
+            f.flush()
+
+    # -- the baseline's identity: personas, goals ---------------------------------------------------------
+    def meta(self) -> Optional[dict]:
+        p = self.baseline_path.with_name(self.baseline_path.name + ".meta.json")
+        return json.loads(p.read_text()) if p.exists() else None
+
+    def sampled_ids(self) -> list[str]:
+        return [p.persona_id for p in self.personas]
+
+    def check_baseline_identity(self) -> None:
+        """Refuse to continue if the baseline was recorded for other personas or another goals file."""
+        m = self.meta()
+        if m is None:
+            return
+        if m.get("persona_ids") != self.sampled_ids():
+            raise Test2Error("the baseline's persona list differs from the personas this configuration samples "
+                             "(seed, count or goals changed); refusing to continue")
+        if m.get("goals_sha256") is None or m.get("persona_seed") is None:
+            raise Test2Error("the baseline's identity file has no goals hash / persona seed (it was not started by "
+                             "this runner version); refusing to continue because the personas cannot be verified")
+        if m["goals_sha256"] != goals_sha256():
+            raise Test2Error(f"the goals file changed since the baseline was recorded (baseline {m['goals_sha256']}, "
+                             f"now {goals_sha256()}); refusing to continue: every stage must use the baseline's "
+                             "personas")
+        if m["persona_seed"] != PERSONA_SEED:
+            raise Test2Error(f"persona seed {PERSONA_SEED} differs from the baseline's {m['persona_seed']}")
+
+    def order(self) -> list[str]:
+        """THE persona order: the baseline meta's ``persona_ids`` (sampled order), used for every stage."""
+        m = self.meta()
+        return list(m["persona_ids"]) if m and m.get("persona_ids") else self.sampled_ids()
+
+    def a_records(self) -> dict:
+        return {r["persona"]["persona_id"]: r for r in self.records("baseline") if r["page_version"] == "A"}
+
+    def check_served_hashes(self) -> None:
+        fn = getattr(self.backend, "served_hashes", None)
+        if fn is None:
+            return
+        try:
+            m = json.loads((REPO / "stores" / STORE_SLUG / "edits" / "manifest.json").read_text())
+        except OSError as e:
+            raise Test2Error(f"cannot read the edit manifest: {e}") from None
+        got, bad = fn(), []
+        for path, want in (m.get("baseline_page_hashes") or {}).items():
+            if got["baseline"].get(path) != want:
+                bad.append(f"baseline {path}: served {got['baseline'].get(path)}, manifest {want}")
+        for e in m.get("edits", []):
+            g = (got["edits"] or {}).get(e["name"]) or {}
+            if g.get("edit_sha256") != e.get("edit_sha256"):
+                bad.append(f"edit {e['name']}: edit file {g.get('edit_sha256')}, manifest {e.get('edit_sha256')}")
+            for path, want in (e.get("page_hashes") or {}).items():
+                if (g.get("page_hashes") or {}).get(path) != want:
+                    bad.append(f"edit {e['name']} {path}: served {(g.get('page_hashes') or {}).get(path)}, "
+                               f"manifest {want}")
+        if bad:
+            raise Test2Error(f"{len(bad)} served page hash(es) differ from edits/manifest.json (the pages are not "
+                             "the frozen ones); refusing to run. First: " + "; ".join(bad[:3]))
+
     # -- budget ------------------------------------------------------------------------------------------
+    def spent(self) -> Optional[float]:
+        b = _balance(self.meter, self.cfg.allocation)
+        return None if b is None or b["spent"] is None else float(b["spent"])
+
+    def add_spend(self, stage: str, delta: Optional[float]) -> float:
+        """Accumulate the ledger's GPU-dollar delta over every invocation that worked on ``stage``."""
+        p = self.spend_file(stage)
+        tot = json.loads(p.read_text())["gpu_usd"] if p.exists() else 0.0
+        if delta is not None:
+            tot += max(0.0, delta)
+            _atomic(p, {"stage": stage, "gpu_usd": tot})
+        return tot
+
+    def stage_gpu_usd(self, stage: str) -> Optional[float]:
+        p = self.spend_file(stage)
+        return json.loads(p.read_text())["gpu_usd"] if p.exists() else None
+
     def measured(self) -> tuple[Optional[float], float]:
-        """(measured dollars per fresh session, mean steps per session) from the baseline file, or (None, planning)."""
+        """(measured GPU dollars per fresh session, mean steps per session). The dollars are the ledger's GPU-dollar
+        delta around the baseline stage divided by its sessions: the real bill (cold starts and idle time included),
+        NOT the per-record token-priced ``usd``, which understates it. ``None`` until the baseline finished (or when
+        there was no ledger)."""
         rs = [r for r in self.records("baseline") if (r.get("outcome") or {}).get("end") != "error"]
-        if not rs:
-            return None, float(self.cfg.steps_per_session)
-        usd = sum((r.get("usage") or {}).get("usd", 0.0) for r in rs) / len(rs)
-        steps = sum(len(r["steps"]) for r in rs) / len(rs)
-        return (usd if usd > 0 else None), steps
+        steps = sum(len(r["steps"]) for r in rs) / len(rs) if rs else float(self.cfg.steps_per_session)
+        gpu = self.stage_gpu_usd("baseline")
+        n = len(self.records("baseline"))
+        if not self.done("baseline") or not gpu or not n:
+            return None, steps
+        return gpu / n, steps
 
     def session_usd(self) -> tuple[float, str]:
         usd, steps = self.measured()
         if usd is not None:
-            return usd, f"measured ${usd:.5f} per session ({steps:.1f} steps) in the baseline"
+            return usd, f"measured ${usd:.5f} per session ({steps:.1f} steps) from the ledger's GPU dollars"
         return steps * self.cfg.usd_per_step, f"planning figure ${self.cfg.usd_per_step:g} x {steps:g} steps"
 
-    def check_fits(self, stage: str, sessions: int, scratch: bool) -> Optional[str]:
+    def check_fits(self, stage: str) -> Optional[str]:
+        """Cumulative: this stage plus every unfinished stage after it must fit what is left in the allocation."""
         per, basis = self.session_usd()
-        worst = per * sessions * (1.0 if scratch else self.cfg.reuse_factor)
+        todo = [x for x in _stage_list(self.cfg) if not self.done(x[0])]
+        names = [x[0] for x in todo]
+        rest = todo[names.index(stage):] if stage in names else []
+        cost = lambda n, scratch: per * n * (1.0 if scratch else self.cfg.reuse_factor)
+        mine = next((cost(n, sc) for st, _g, n, sc in rest if st == stage), 0.0)
+        cum = sum(cost(n, sc) for _st, _g, n, sc in rest)
         rem = self.remaining_fn()
-        if worst <= rem + 1e-9:
+        if cum <= rem + 1e-9:
             return None
         _, steps = self.measured()
-        sug = fallback_suggestion(self.cfg, steps=steps, usd_per_session_step=per / max(steps, 1e-9),
-                                  remaining=rem)
-        return (f"stage {stage}: worst case ${worst:.2f} ({sessions} sessions, {basis}) does not fit the "
-                f"${rem:.2f} left in {self.cfg.allocation!r}. Needs an amendment; {sug}")
+        sug = fallback_suggestion(self.cfg, steps=steps, usd_per_session_step=per / max(steps, 1e-9), remaining=rem)
+        return (f"stage {stage}: worst case ${mine:.2f} for the stage and ${cum:.2f} for it and every unfinished stage "
+                f"after it ({basis}) does not fit the ${rem:.2f} left in {self.cfg.allocation!r}. Needs an amendment; "
+                f"{sug}")
 
     # -- stages ------------------------------------------------------------------------------------------
-    def _need(self, res: dict, stage: str) -> None:
+    def _need(self, res: dict, stage: str, summary: Optional[dict] = None) -> None:
         if res.get("stopped") == "budget":
-            raise _Stop(f"budget exhausted during {stage}", res)
+            raise _Stop(f"budget exhausted during {stage}", {**res, **(summary or {})})
+
+    def _bad_ids(self, stage: str, recs: list[dict], ids: list[str]) -> None:
+        extra = sorted({r["persona"]["persona_id"] for r in recs} - set(ids))
+        if extra:
+            raise Test2Error(f"{stage}: {len(extra)} sessions on disk are for personas the stage did not attempt "
+                             f"(e.g. {extra[0]}); extra records are never scored. Move the file away or fix the "
+                             "cause, and record it")
+
+    def _need_complete(self, stage: str, recs: list[dict], ids: list[str], res: dict, extra: Optional[dict] = None
+                       ) -> dict:
+        """The disk is the truth: a stage is complete only if EVERY attempted persona has a session on disk."""
+        self._bad_ids(stage, recs, ids)
+        have = {r["persona"]["persona_id"] for r in recs}
+        missing = [i for i in ids if i not in have]
+        summary = {"persona_ids": ids, "requested": len(ids), "sessions": len(recs), "failed": len(missing),
+                   "failed_ids": missing[:20], "failures": res.get("failures", []),
+                   "mean_in_flight": res.get("mean_in_flight"), **(extra or {})}
+        if missing:
+            raise _Stop(f"{len(missing)} of {len(ids)} sessions failed (not written)", summary)
+        return summary
 
     async def stage_baseline(self) -> dict:
-        res = await self.backend.record_baseline(self.personas, self.baseline_path, BASELINE_CROWD)
+        stamp = {"goals_sha256": goals_sha256(), "persona_seed": PERSONA_SEED}
+        res = await self.backend.record_baseline(self.personas, self.baseline_path, BASELINE_CROWD, stamp=stamp)
+        self.check_baseline_identity()
         self._need(res, "baseline")
         recs = self.records("baseline")
         errs = sum(1 for r in recs if r["outcome"]["end"] == "error")
         usd, calls = _usd_of(recs)
-        per, steps = self.measured()
-        return {"sessions": len(recs), "errors": errs, "failed": res.get("failed", 0), "usd": usd, "calls": calls,
-                "usd_per_session": per, "steps_per_session": steps,
-                "usd_per_step": (per / steps if per and steps else None),
-                "mean_in_flight": res.get("mean_in_flight"), "wall_seconds": res.get("wall_seconds")}
+        s = self._need_complete("baseline", recs, self.sampled_ids(), res,
+                                {"errors": errs, "usd": usd, "calls": calls, "wall_seconds": res.get("wall_seconds")})
+        return s
+
+    def rerun_personas(self, n: int) -> list:
+        """The re-run's personas: the baseline's own records (never a fresh sample), in the baseline's order."""
+        from ecosim.profile.profile_sampler import Persona
+        a = self.a_records()
+        return [Persona.from_dict(a[pid]["persona"]) for pid in self.order()[:n]]
 
     async def stage_rerun(self, stage: str, crowd: str, n: int, seed: int) -> dict:
-        res = await self.backend.rerun(self.personas[:n], self.jsonl(stage), crowd, seed)
-        self._need(res, stage)
+        ids = self.order()[:n]
+        res = await self.backend.rerun(self.rerun_personas(n), self.jsonl(stage), crowd, seed)
+        self._need(res, stage, {"persona_ids": ids})
         recs = self.records(stage)
         usd, calls = _usd_of(recs)
-        return {"sessions": len(recs), "requested": n, "failed": res.get("failed", 0), "usd": usd, "calls": calls,
-                "mean_in_flight": res.get("mean_in_flight")}
+        return self._need_complete(stage, recs, ids, res, {"usd": usd, "calls": calls})
 
     def baseline_selector(self) -> dict:
         return {"crowd_id": BASELINE_CROWD, "page_version": "A"}
@@ -438,26 +739,48 @@ class _Run:
             out += self.records(st)
         return out
 
+    def attempted(self, done: dict) -> dict:
+        """{key: persona ids} from the finished stages' markers; the scorer scores exactly these."""
+        out = {}
+        for key, stage in (("aa", "null-symmetry"), ("determinism", "determinism")):
+            if stage in done:
+                out[key] = self._ids(stage, done[stage])
+        for e in (MECHANICAL,) + DEFECTS + NEUTRAL:
+            if f"edit:{e}" in done:
+                out[e] = self._ids(f"edit:{e}", done[f"edit:{e}"])
+        return out
+
+    @staticmethod
+    def _ids(stage: str, d: dict) -> list:
+        if not d.get("persona_ids"):
+            raise Test2Error(f"{stage}.done.json records no persona_ids (written by an older runner): it cannot be "
+                             "scored exactly; move its files away and re-run the stage")
+        return d["persona_ids"]
+
     def check_4a(self) -> dict:
-        base = self.records("baseline")
-        det = self.records("determinism")
-        nul = self.records("null-symmetry")
-        recs = base + det + nul
+        done = {s: self.done(s) for s in ("determinism", "null-symmetry")}
+        recs = self.records("baseline") + self.records("determinism") + self.records("null-symmetry")
         sel = self.baseline_selector()
-        aa = scorer.aa_null_symmetry(recs, sel, {"crowd_id": NULL_CROWD, "page_version": "A"}, n_boot=self.cfg.n_boot)
-        dt = scorer.determinism_rate(recs, sel, {"crowd_id": DETERMINISM_CROWD, "page_version": "A"})
-        return {"passed": bool(aa.passed), "verdict": aa.verdict, "p_value": aa.p_value, "n": aa.n,
-                "n01": aa.n01, "n10": aa.n10, "determinism": dt.verdict, "determinism_sequence_rate": dt.sequence_rate,
+        aa = scorer.aa_null_symmetry(recs, sel, {"crowd_id": NULL_CROWD, "page_version": "A"}, n_boot=self.cfg.n_boot,
+                                     requested=self.cfg.null_pairs, attempted=self._ids("null-symmetry", done["null-symmetry"]))
+        dt = scorer.determinism_rate(recs, sel, {"crowd_id": DETERMINISM_CROWD, "page_version": "A"},
+                                     requested=self.cfg.determinism_pairs,
+                                     attempted=self._ids("determinism", done["determinism"]))
+        ok = bool(aa.passed) and not aa.incomplete and not dt.incomplete
+        verdict = aa.verdict if not (aa.passed and dt.incomplete) else f"determinism check {dt.verdict}"
+        return {"passed": ok, "verdict": verdict, "p_value": aa.p_value, "n": aa.n, "required": aa.required,
+                "n01": aa.n01, "n10": aa.n10, "determinism": dt.verdict, "determinism_n": dt.n,
+                "determinism_required": dt.required, "determinism_sequence_rate": dt.sequence_rate,
                 "determinism_outcome_rate": dt.outcome_rate}
 
     async def stage_edit(self, name: str, kind: str) -> dict:
         """``kind``: 'mechanical' (fixed pairs), 'defect' (cap 250) or 'neutral' (cap 300)."""
         out, base = self.jsonl(f"edit:{name}"), self.baseline_path
-        a_recs = {r["persona"]["persona_id"]: r for r in self.records("baseline") if r["page_version"] == "A"}
-        order = list(a_recs)                                  # the baseline file's own order: the same for every edit
+        a_recs = self.a_records()
+        order = self.order()                                  # the baseline meta's sampled order: the same for every edit
         acc = {"compare_calls": 0, "calls": 0, "usd": 0.0, "never_exposed": 0, "exposed": 0, "diverged": 0,
-               "changed_unflagged": 0, "baseline_errors": 0, "failed_sessions": 0}
-        state = {"cursor": 0, "missing": 0}
+               "changed_unflagged": 0, "failed_sessions": 0}
+        state = {"cursor": 0, "baseline_error_ids": [], "failed_ids": []}
         loop = asyncio.get_running_loop()
 
         async def draw(n: int) -> list:
@@ -471,16 +794,23 @@ class _Run:
                 for k in ("never_exposed", "exposed", "diverged", "changed_unflagged"):
                     acc[k] += s.get(k, 0)
                 acc["failed_sessions"] += s.get("failed", 0)
+                partial = {**acc, "pairs_so_far": len(pairs), "persona_ids": order[:upto]}
                 if s.get("stopped") == "budget":
-                    raise _Stop(f"budget exhausted during edit {name}", {**acc, "pairs_so_far": len(pairs)})
+                    raise _Stop(f"budget exhausted during edit {name}", partial)
                 b = {r["persona"]["persona_id"]: r for r in self.records(f"edit:{name}")}
                 for pid in order[state["cursor"]:upto]:
                     ar, br = a_recs[pid], b.get(pid)
-                    if br is None:                            # baseline errored (not forked) or the session failed
-                        state["missing"] += 1
+                    if ar["outcome"]["end"] == "error":       # never forked: counted toward the 5% cutoff (A6)
+                        state["baseline_error_ids"].append(pid)
+                        continue
+                    if br is None:                            # the session failed: the stage cannot be complete
+                        state["failed_ids"].append(pid)
                         continue
                     pairs.append((int(bool(ar["outcome"]["first_step"])), int(bool(br["outcome"]["first_step"]))))
                 state["cursor"] = upto
+                if state["failed_ids"]:
+                    raise _Stop(f"{len(state['failed_ids'])} sessions failed (not written)",
+                                {**partial, "failed_ids": state["failed_ids"][:20]})
             return pairs
 
         def next_batch(n: int):
@@ -488,31 +818,56 @@ class _Run:
 
         if kind == "mechanical":
             pairs = await draw(self.cfg.mechanical_pairs)
-            summary = {"kind": kind, "n_pairs": len(pairs), "fixed_pairs": self.cfg.mechanical_pairs}
+            summary = {"kind": kind, "n_pairs": len(pairs), "fixed_pairs": self.cfg.mechanical_pairs,
+                       "scored_outcome": scorer.MECHANICAL_OUTCOME, "scored_outcome_why": scorer.MECHANICAL_WHY}
+            short = len(pairs) < self.cfg.mechanical_pairs
+            why = f"the baseline ran out after {len(pairs)} of {self.cfg.mechanical_pairs} pairs"
         else:
             run = await asyncio.to_thread(stopping.run_pilot_then_fixed, next_batch, kind=kind,
                                           pilot=self.cfg.pilot_pairs)
             summary = {"kind": kind, "n_pairs": run.n, "pilot_pairs": run.pilot_pairs, "target": run.target,
                        "short": run.short, "note": run.note, "sample_size": asdict(run.sample_size)}
-        acc["baseline_errors"] = sum(1 for r in a_recs.values() if r["outcome"]["end"] == "error")
-        summary.update(acc, missing_pairs=state["missing"], baseline_sessions=len(order))
+            short, why = run.short, f"the baseline ran out after {run.n} of {run.target} pairs"
+        ids = order[:state["cursor"]]
+        recs = self.records(f"edit:{name}")
+        self._bad_ids(f"edit:{name}", recs, ids)
+        summary.update(acc, persona_ids=ids, requested=len(ids), sessions=len(recs),
+                       baseline_error_ids=state["baseline_error_ids"], baseline_errors=len(state["baseline_error_ids"]),
+                       failed=0, baseline_sessions=len(order))
+        if short:
+            raise _Stop(why, summary)
         return summary
+
+    # -- exposure counts for the report ------------------------------------------------------------------
+    def exposure(self, edit: str, d: Optional[dict]) -> dict:
+        recs = self.records(f"edit:{edit}")
+        never = sum(1 for r in recs if r.get("first_exposure_step") is None)
+        forked = len(recs) - never
+        out = {"sessions": len(recs), "never_exposed": never, "forked": forked}
+        if d and d.get("exposed", 0) + d.get("diverged", 0) + d.get("changed_unflagged", 0) == forked:
+            out.update(exposed=d.get("exposed"), diverged=d.get("diverged"), changed_unflagged=d.get("changed_unflagged"))
+        else:
+            out.update(exposed=None, diverged=None, changed_unflagged=None)    # a resumed stage: the split was lost
+        return out
 
     # -- the report --------------------------------------------------------------------------------------
     def scoring_report(self, complete_edits: list[str], done: dict) -> scorer.Report:
-        """Scores only what finished. A finished edit's required pairs and underpowered flag come from its pilot."""
+        """Scores only what finished, and on exactly the personas each stage attempted."""
         recs = self.all_records(["determinism", "null-symmetry"] + [f"edit:{e}" for e in complete_edits])
         ssz = {e: scorer.SampleSize(**done[f"edit:{e}"]["sample_size"]) for e in complete_edits
                if (done.get(f"edit:{e}") or {}).get("sample_size")}
+        att = self.attempted({k: v for k, v in done.items() if k in ("determinism", "null-symmetry")
+                              or k.startswith("edit:")})
         rep = scorer.score(recs, baseline_crowd=BASELINE_CROWD,
                            aa_crowd=NULL_CROWD if "null-symmetry" in done else None,
                            determinism_crowd=DETERMINISM_CROWD if "determinism" in done else None,
-                           sample_sizes=ssz, roles=_ROLES, n_boot=self.cfg.n_boot)
+                           sample_sizes=ssz, roles=_ROLES, n_boot=self.cfg.n_boot, attempted=att,
+                           requested={"aa": self.cfg.null_pairs, "determinism": self.cfg.determinism_pairs})
         return rep
 
     def provenance(self, stages_seen: list[str]) -> dict:
         manifest = {}
-        mp = Path("stores") / STORE_SLUG / "edits" / "manifest.json"
+        mp = REPO / "stores" / STORE_SLUG / "edits" / "manifest.json"      # relative to the repo, never the cwd
         try:
             manifest = json.loads(mp.read_text())
         except OSError:
@@ -522,9 +877,11 @@ class _Run:
             for r in self.records(st):
                 key = r["page_version"] if not r.get("edit") else f"{r['page_version']}:{r['edit']}"
                 seen.setdefault(key, set()).update(s["page_hash"] for s in r["steps"] if s.get("page_hash"))
-        return {"commit": _git("rev-parse", "HEAD"), "dirty": bool(_git("status", "--porcelain")),
+        m = self.meta() or {}
+        return {"commit": self.commit, "dirty": _dirty_code(),
                 "model": self.cfg.model, "prompt_commit": self.cfg.prompt_commit, "store": STORE_SLUG,
-                "persona_seed": PERSONA_SEED, "goals": load_goals(),
+                "persona_seed": PERSONA_SEED, "goals": load_goals(), "goals_sha256": goals_sha256(),
+                "goals_sha256_in_baseline_meta": m.get("goals_sha256"),
                 "manifest_baseline_page_hashes": manifest.get("baseline_page_hashes"),
                 "manifest_edit_page_hashes": {e["name"]: {"edit_sha256": e.get("edit_sha256"),
                                                           "page_hashes": e.get("page_hashes")}
@@ -534,26 +891,74 @@ class _Run:
 
 def _status_block(run: _Run, results: list[StageResult], status: str, message: str, done: dict, prov: dict) -> str:
     L = ["## Run status", "", f"**{status}**: {message}", ""]
-    L += ["| Stage | State | Pairs / sessions | Dollars (logged) | Note |", "|---|---|---|---|---|"]
+    if prov.get("dev_stages"):
+        L += [f"**{DEV_LABEL}** Stages run (in whole or in part) without a frozen prompt: "
+              + ", ".join(f"`{s}`" for s in prov["dev_stages"]) + ". Nothing on this page is a pre-registered result "
+              "and no go call can be made from it.", ""]
+    L += ["| Stage | State | Pairs / sessions | Dollars (logged, token-priced) | GPU dollars (ledger) | Note |",
+          "|---|---|---|---|---|---|"]
     by = {r.stage: r for r in results}
     for stage, _g, _n, _s in _stage_list(run.cfg):
         d = done.get(stage)
         r = by.get(stage)
-        state = "complete" if d else (r.status if r else "not run")
+        inc = run.incomplete(stage)
+        state = "complete" if d else ("incomplete" if inc else (r.status if r else "not run"))
         recs = run.records(stage)
         usd, _ = _usd_of(recs)
         n = (d or {}).get("n_pairs", (d or {}).get("sessions", len(recs)))
-        note = (r.message if r and not d else (d or {}).get("note") or "")
-        L.append(f"| {stage} | {state} | {n} | ${usd:.4f} | {note} |")
+        note = (r.message if r and not d else (d or {}).get("note") or (inc or {}).get("why") or "")
+        gpu = run.stage_gpu_usd(stage)
+        L.append(f"| {stage} | {state} | {n} | ${usd:.4f} | {'n/a' if gpu is None else f'${gpu:.4f}'} | {note} |")
+    ex = [(e, run.exposure(e, done.get(f'edit:{e}'))) for e in (MECHANICAL,) + DEFECTS + NEUTRAL if f"edit:{e}" in done]
+    if ex:
+        L += ["", "### Exposure by edit (all sessions run for the edit)", "",
+              "| Edit | Sessions | Never exposed (baseline copy) | Exposed | Diverged | Other forks |", "|---|---|---|---|---|---|"]
+        for e, x in ex:
+            f = lambda v: "n/a (resumed)" if v is None else v
+            L.append(f"| {e} | {x['sessions']} | {x['never_exposed']} | {f(x['exposed'])} | {f(x['diverged'])} | "
+                     f"{f(x['changed_unflagged'])} |")
     L += ["", "### Provenance", "",
-          f"- Commit `{prov['commit']}`{' (working tree dirty)' if prov['dirty'] else ''}; model `{prov['model']}`; "
+          f"- Commit `{prov['commit']}`{' (code dirty)' if prov['dirty'] else ''}; model `{prov['model']}`; "
           f"prompt commit `{prov['prompt_commit']}`; store `{prov['store']}`; persona seed {prov['persona_seed']}.",
+          f"- Goals file {prov['goals_sha256']}; in the baseline's identity file: "
+          f"{prov.get('goals_sha256_in_baseline_meta') or 'n/a'}.",
           f"- Model and prompt commit in the session records: {', '.join(prov.get('records_models') or ['n/a'])} / "
           f"{', '.join(prov.get('records_prompt_commits') or ['n/a'])}"
           + ("" if prov.get('records_match_config', True) else " (DIFFERS from the configured model or prompt commit)")
           + ".",
           f"- Page hashes seen: " + "; ".join(f"{k}: {len(v)}" for k, v in prov["page_hashes_seen"].items())
           + " (all listed in report.json).", ""]
+    events = read_run_log(run.dir)
+    starts = [e for e in events if e["event"] == "start"]
+    ends = {e.get("invocation"): e for e in events if e["event"] == "end"}
+    L += ["### Invocations (results/test2/run_log.jsonl, append-only)", ""]
+    if not starts:
+        L += ["No invocation was logged.", ""]
+    else:
+        L += ["| # | Time (UTC) | Arguments | Commit | Code dirty | Prompt | Ledger before | Ledger after | Result |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        frz = lambda f: "not checked" if not f else "DEV (not frozen)" if f.get("state") == "dev" else (
+            f"frozen `{str(f.get('content_hash'))[:16]}`")
+        bal = lambda b: "n/a" if not b or b.get("spent") is None else (
+            f"spent ${b['spent']:.4f}, left ${b['remaining']:.4f}")
+        for st in starts:
+            en = ends.get(st["invocation"]) or {}
+            args = st.get("args") or {}
+            L.append(f"| {st['invocation']} | {st['time']} | {', '.join(f'{k}={v}' for k, v in args.items())} | "
+                     f"`{str(st.get('commit'))[:10]}` | {'yes' if st.get('dirty_code') else 'no'} | "
+                     f"{frz(st.get('prompt_freeze'))} | "
+                     f"{bal(st.get('balance_before'))} | {bal(en.get('balance_after'))} | "
+                     f"{en.get('status', 'no end logged (killed or crashed)')} |")
+        L.append("")
+    red = redrawn_stages(events)
+    if red:
+        L += ["**RE-DRAWN STAGES (files were deleted and the stage drawn again; the log shows when):**", ""]
+        for x in red:
+            L.append(f"- `{x['stage']}`: {x['records_before']} records"
+                     f"{' and a done marker' if x['was_done'] else ''} before, {x['records_after']} records"
+                     f"{' and no done marker' if x['was_done'] and not x['is_done'] else ''} at {x['time']}. "
+                     "An 'unusable' stage may be re-run only after its cause is fixed and recorded.")
+        L.append("")
     return "\n".join(L) + "\n"
 
 
@@ -565,6 +970,13 @@ def write_report(run: _Run, results: list[StageResult], status: str, message: st
     cfg_model, cfg_pc = run.cfg.model, run.cfg.prompt_commit
     rep = run.scoring_report(complete_edits, done) if "baseline" in done else None
     prov = run.provenance(stages_seen)
+    prov["dev_stages"] = run.dev_stages()
+    if rep is not None and prov["dev_stages"] and "go" in rep.results:
+        rep.results["go"] = dataclasses.replace(
+            rep.results["go"], all_pass=False,
+            overall="not met: " + DEV_LABEL + " (" + ", ".join(prov["dev_stages"]) + " ran without a frozen prompt), "
+                    "so the criteria above are not a pre-registered result",
+            note="No go call can be made from a dev run.")
     if rep is not None:
         prov["records_models"], prov["records_prompt_commits"] = rep.models, rep.prompt_commits
         prov["records_match_config"] = (rep.models in ([], [cfg_model]) and rep.prompt_commits in ([], [cfg_pc]))
@@ -578,8 +990,11 @@ def write_report(run: _Run, results: list[StageResult], status: str, message: st
         head, sep, tail = md.partition("\n## ")
         md = head + "\n" + status_md + (sep + tail if sep else "")
     payload = {"status": status, "message": message, "label": scorer.MOCK_LABEL, "provenance": prov,
+               "dev": bool(prov["dev_stages"]), "dev_stages": prov["dev_stages"],
                "stages": {s: done.get(s) for s, *_ in _stage_list(run.cfg)},
                "stage_states": {r.stage: {"status": r.status, "message": r.message} for r in results},
+               "incomplete_stages": {s: run.incomplete(s) for s, *_ in _stage_list(run.cfg) if run.incomplete(s)},
+               "invocations": read_run_log(run.dir), "redrawn_stages": redrawn_stages(read_run_log(run.dir)),
                "scorer": rep.to_dict() if rep else None}
     mdp, jp = run.dir / "report.md", run.dir / "report.json"
     mdp.write_text(md)
@@ -600,7 +1015,25 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
     bad = set(only or ()) - set(GROUPS)
     if bad:
         raise Test2Error(f"unknown stage group(s) {sorted(bad)}; known: {list(GROUPS)}")
-    run = _Run(cfg, backend, remaining_fn=_remaining(meter, cfg.allocation), log=log)
+    run = _Run(cfg, backend, remaining_fn=_remaining(meter, cfg.allocation), log=log, meter=meter)
+    run.check_baseline_identity()
+    freeze = None
+    if set(groups) - {"report"}:
+        run.check_served_hashes()
+        fn = getattr(backend, "prompt_freeze", None)     # the real backend only; a test fake has no prompt to drift
+        if fn is not None:
+            freeze = fn(cfg.dev)                         # Test2Error: drifted, or not frozen and not --dev
+    run.dev = bool(freeze) and freeze.get("state") == "dev"
+    if run.dev:
+        log(f"[test2] {DEV_LABEL}. No frozen prompt ({freeze.get('why')}); every stage this invocation touches is "
+            "marked dev and the report cannot say the go criteria pass.")
+    prior = read_run_log(run.dir)
+    inv = 1 + max([e.get("invocation", 0) for e in prior], default=0)
+    run.log_event("start", invocation=inv, argv=sys.argv, commit=run.commit, dirty_code=_dirty_code(),
+                  args={"model": cfg.model, "prompt_commit": cfg.prompt_commit, "only": ",".join(only or []) or "all",
+                        "concurrency": cfg.concurrency, "n_baseline": cfg.n_baseline, "dev": cfg.dev},
+                  prompt_freeze=freeze, dev=run.dev,
+                  balance_before=_balance(meter, cfg.allocation), stage_files=run.stage_files())
     results: list[StageResult] = []
     state = {"status": None, "message": ""}
 
@@ -614,24 +1047,37 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
         if run.done(stage):
             results.append(StageResult(stage, "cached", "finished earlier; not re-run", run.done(stage)))
             return True
-        why = run.check_fits(stage, sessions, scratch)
+        why = run.check_fits(stage)
         if why:
             results.append(StageResult(stage, "needs_amendment", why))
             state.update(status="needs_amendment", message=why)
             return False
-        log(f"[test2] {stage}: starting")
+        # dev is sticky per stage: set before the first session (so a killed dev stage is still marked), carried by
+        # the incomplete marker into any later resume, and written into the done marker.
+        dev = {"dev": True} if run.dev or (run.incomplete(stage) or {}).get("dev") else {}
+        if run.dev:
+            run.mark_incomplete(stage, "started in a dev run (no frozen prompt) and not finished", dev)
+        log(f"[test2] {stage}: starting" + (" (dev)" if dev else ""))
         t0 = time.monotonic()
+        before = run.spent()
         try:
             summary = await fn()
         except (_Stop, BudgetExceeded) as e:
-            msg = f"{getattr(e, 'why', None) or e}: stage {stage} is incomplete (its records stay; a re-run resumes)"
+            after = run.spent()
+            run.add_spend(stage, None if before is None or after is None else after - before)
+            reason = getattr(e, "why", None) or str(e)
+            msg = f"{reason}: stage {stage} is incomplete (its records stay; a re-run resumes and retries it)"
+            run.mark_incomplete(stage, reason, {**(getattr(e, "summary", None) or {}), **dev})
             results.append(StageResult(stage, "incomplete", msg, getattr(e, "summary", {})))
             state.update(status="incomplete", message=msg)
             return False
-        if summary.get("failed", 0) or summary.get("failed_sessions", 0):
-            log(f"[test2] {stage}: {summary.get('failed') or summary.get('failed_sessions')} sessions failed twice "
-                "(not written; re-running retries them)")
+        after = run.spent()
+        gpu = run.add_spend(stage, None if before is None or after is None else after - before)
         summary["wall_seconds_stage"] = round(time.monotonic() - t0, 1)
+        summary.update(commit=run.commit, gpu_usd=gpu if run.stage_gpu_usd(stage) is not None else None, finished=_now())
+        summary.update(dev)
+        if stage == "baseline":
+            summary["usd_per_session"] = (gpu / summary["sessions"]) if gpu and summary.get("sessions") else None
         run.finish(stage, summary)
         results.append(StageResult(stage, "complete", "", summary))
         log(f"[test2] {stage}: complete ({summary.get('sessions', summary.get('n_pairs'))} sessions/pairs)")
@@ -652,7 +1098,8 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
             if ok:
                 ok = await do("null-symmetry", "4a", cfg.null_pairs, True,
                               lambda: run.stage_rerun("null-symmetry", NULL_CROWD, cfg.null_pairs, NULL_SEED))
-        if ok and ("4b" in groups or "4c" in groups or "4a" in groups) and run.done("null-symmetry"):
+        if ok and ("4b" in groups or "4c" in groups or "4a" in groups) and run.done("null-symmetry") \
+                and run.done("determinism"):
             chk = run.done("null-symmetry").get("check") or None
             if chk is None:
                 chk = run.check_4a()
@@ -660,7 +1107,7 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
                 d["check"] = chk
                 run.finish("null-symmetry", d)
             if not chk["passed"]:
-                msg = (f"4a null symmetry did not pass ({chk['verdict']}). Phase 4 stops here: no edit was run and "
+                msg = (f"4a did not pass ({chk['verdict']}). Phase 4 stops here: no edit was run and "
                        "no A/B result is interpreted (pre-registration section 4a).")
                 results.append(StageResult("null-symmetry", "failed_check", msg, chk))
                 state.update(status="stopped_4a", message=msg)
@@ -683,6 +1130,8 @@ async def run_test2(cfg: Test2Config, backend, *, meter=None, only: Optional[lis
         state.update(status="complete" if every else "partial",
                      message="every stage finished" if every else "the requested stages finished; others have not run")
     out = Test2Outcome(state["status"], state["message"], results)
+    run.log_event("end", invocation=inv, status=state["status"], message=state["message"],
+                  balance_after=_balance(meter, cfg.allocation), stage_files=run.stage_files())
     if "report" in groups:
         out.report_md, out.report_json = write_report(run, results, state["status"], state["message"])
         log(f"[test2] report written: {out.report_md}")

@@ -15,8 +15,8 @@ look, not a verdict. It does not say the crowd is realistic (that needs human da
 
 | | Step agreement (teacher-forced) | Outcome agreement (free-running) |
 |---|---|---|
-| Question | Given the same page, persona, history and state, would the checker pick the crowd's action? | Does a whole session with the checker end the same way? |
-| How | Replay the logged actions in the browser. At each step `read` the page, require `obs_hash` to equal the logged one, rebuild the prompt with the real `build_messages`/`step_schema`, ask the checker, compare, then execute the **crowd's** action | `run_session` with the checker, same persona, seed, page version, edit, variant |
+| Question | Given the same page, persona, history, state and memory of what was looked at, would the checker pick the crowd's action? | Does a whole session with the checker end the same way? |
+| How | Replay the logged actions in the browser. At each step `read` the page, require `obs_hash` to equal the logged one, rebuild the prompt with the real `build_messages`/`step_schema` (history, previous state and the shopper-memory tracker all rebuilt from the replay), ask the checker, compare, then execute the **crowd's** action | `run_session` with the checker, same persona, seed, page version, edit, variant |
 | Compared | metric type (9 types), exact action, Cohen's kappa on type | `end`, `first_step`, `add_to_cart`, and all three |
 | Intervals | session-cluster bootstrap (steps in a session are correlated) | Wilson |
 | Noise | low: one paired comparison per step | high: one outcome per session, and both sides sampled at temperature 0.7 |
@@ -36,6 +36,38 @@ the executor applies to the crowd's click. This reaches into `transitions._purch
 non-empty stratum (so rare endings appear; total can exceed the target by at most the number of strata), the rest
 proportional by largest remainder, ranked inside a stratum by `sha256(seed|session_id)`. Deterministic and independent
 of file order.
+
+**Relabelled never-exposed copies are left out.** A B record whose steps are all copied from its baseline session
+(`forked_from.step >= len(steps)`; nobody was exposed, no model call of its own) is the A session under another label.
+Sampling it would take a slot at zero information, so `check` removes these before `choose_sample` and the report says
+how many (`excluded_relabelled`). `choose_sample` itself is unchanged and stays deterministic.
+
+**One session's failure does not lose the rest.** A browser or page exception inside a session is collected per session
+(`failed`: session id and error, listed in the report) and the other sessions finish and count. Only `BudgetExceeded`
+stops the run (clean, `stopped="budget"`).
+
+**Command line.** `python -m ecosim.evaluation.checker --checker-model <model> [--dir results/test2]
+[--pool baseline,edits] [--fraction 0.10] [--sample-seed 0] [--mode steps|outcomes|both] [--prompt-commit <hash>]
+[--cold-start-seconds N] [--out <stem>] [--dry-run]`. The pool is a comma list of `baseline`, `determinism`,
+`null-symmetry`, `edits` (every `edit-*.jsonl`), `all`, or `.jsonl` paths; a stage with no `.done.json` is refused
+(an incomplete stage is never sampled). `--dry-run` prints the sample size and the exclusions with no model call.
+The report (`<dir>/checker-<mode>.md` and `.json`) records the sample seed, fraction, mode, pool, population,
+exclusions and per-version counts, so a sample can be reproduced. Model access is from the environment, as for the
+runner (`ECOSIM_LLM_BASE_URL`, `ECOSIM_LLM_MODEL`, `ECOSIM_LLM_API_KEY`); costs go to the `test2` allocation.
+
+**The prompt is the crowd's prompt, shopper memory included.** The session loop puts a "what you've already looked
+at" block in the shopper's prompt (a `SeenTracker`: sections that have been in view on this page, sections not yet
+looked at, pages visited). The step-mode replay keeps its own tracker and feeds it in the loop's order: every page it
+reads is observed before that step's prompt is built and before the logged action is executed, and the tracker goes to
+`build_messages(..., seen=...)`. Copied steps of a forked B session are not asked but are still observed, as
+`baseline.find_fork` does for the crowd, so the first step the checker is asked about remembers the prefix. In static
+mode the tracker records nothing and the prompt has no such block, as in the loop. `find_fork` and the checker each
+carry the one `observe` call; it is mirrored, not shared.
+`test_rebuilt_prompt_is_byte_identical_to_the_session_loops` records A sessions and forked B sessions with the real
+loop and requires the checker's messages and schema at every asked step to equal the ones the loop sent.
+One limit: if a crowd step was retried and the retry's fresh read differed from the first attempt's, the loop's tracker
+also saw the first read, which the log does not keep; the replay cannot reproduce that (not observed in tests; a
+failed attempt does not normally change the page).
 
 Thinking: the checker is run **non-thinking** for a like-for-like comparison (same prompt, same JSON schema, same
 700-token budget). `checker_client_from_env()` sends `chat_template_kwargs.enable_thinking=false`.

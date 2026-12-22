@@ -31,7 +31,8 @@ Returns one finished session record (`docs/logs.md`). It never writes files; the
 
 **One step:**
 1. `obs = read(page)`.
-2. `messages = build_messages(obs, persona, history, prev_state, variant=cfg.variant)`.
+2. `seen.observe(obs)`, then `messages = build_messages(obs, persona, history, prev_state, variant=cfg.variant, seen=seen)`.
+   `seen` is the session's `SeenTracker` (what has been in view, per page; `docs/shopper.md` §3 item 4a).
 3. `schema = step_schema(obs, can_go_back=await can_go_back(page))`.
 4. `llm.complete(messages, schema, max_tokens=cfg.max_tokens, temperature=cfg.temperature, seed=step_seed, meter=meter,
    allocation=cfg.allocation)`, run in a worker thread (`loop.run_in_executor`), because the client is synchronous.
@@ -70,7 +71,8 @@ runners pass a dedicated `ThreadPoolExecutor(max_workers=concurrency + 4)`.
   propagate.
 
 **`resume_from`** (used by 3.2): `{"replay": ReplayResult, "steps": [copied step dicts], "session_id": …,
-"history": [HistoryItem], "state": MentalState}`. The session continues from the replayed page with the copied
+"history": [HistoryItem], "state": MentalState, "seen": SeenTracker (optional)}`. `find_fork` fills `seen` from the
+matched prefix pages (not the fork-point page); absent means a fresh tracker. The session continues from the replayed page with the copied
 steps already in the log and `forked_from` set. `None` starts a fresh session at `cfg.entry_path`.
 
 The page is always closed, on every path.
@@ -163,7 +165,7 @@ One baseline crowd on the unedited page is the A side of every edit (pre-registr
 the part of each session after the shopper first sees the change is run again.
 
 ```python
-await record_baseline(store, personas, *, llm, crowd_id, out_path, model, prompt_commit, seed=0, ...)  # CrowdResult
+await record_baseline(store, personas, *, llm, crowd_id, out_path, model, prompt_commit, seed=0, extra_meta=None, ...)  # CrowdResult
 await compare_edit(store, edit, baseline_path, *, llm, out_path, model, prompt_commit, n_pairs=None, ...)  # CompareSummary
 ```
 
@@ -171,6 +173,9 @@ await compare_edit(store, edit, baseline_path, *, llm, out_path, model, prompt_c
 of the store, the entry page's `page_hash`, model, prompt commit, seed, variant, and the session settings (entry path,
 `max_steps`, `max_tokens`, `temperature`). `compare_edit` takes the model and prompt commit it is being run with and
 raises `BaselineMismatch` on any difference. It never reuses a baseline silently.
+`record_baseline(extra_meta={...})` writes the caller's own fields into the same file (Test 2 stores the goals file's
+hash and the persona seed). A key `record_baseline` writes itself is refused (`ValueError`), and resuming a recording
+with a changed, added or dropped extra field raises `BaselineMismatch`. `compare_edit` does not read them.
 
 **Finding first exposure.** Each baseline session's actions are replayed on version B in the browser (no model; about
 0.45 s per step; sessions run concurrently, `concurrency=32`). Before each action the page is read; the replay stops at the
