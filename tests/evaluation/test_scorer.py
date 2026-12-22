@@ -16,7 +16,7 @@ def rec(pid, seed, version="A", edit=None, first=False, end=None, section=None, 
         {"step": i, "action": {"type": "click", "target": f"e-{i}"}, "target": {"id": f"e-{i}", "role": "link", "text": t}}
         for i, t in enumerate(texts or ["x"])]
     return {
-        "schema_version": "1.0", "session_id": f"{crowd}/{pid}/{version}", "crowd_id": crowd, "store": "t",
+        "schema_version": "1.0", "model": "qwen-test", "prompt_commit": "pc1", "session_id": f"{crowd}/{pid}/{version}", "crowd_id": crowd, "store": "t",
         "page_version": version, "edit": edit, "seed": seed, "persona": {
             "persona_id": pid, "price_sensitivity": ps, "income_band": income},
         "first_exposure_step": exposed_at, "steps": st,
@@ -44,31 +44,30 @@ def test_funnel_known_numbers():
           rec("a", 1, "B", first=True, atc=True)]
     f = sc.funnel(rs)
     assert f["A"].sessions == 5 and f["A"].first_step_rate == pytest.approx(0.2)
-    assert f["A"].endings == {"leave": 2, "step_cap": 1, "checkout": 1, "error": 1}
+    assert f["A"].endings == {"leave": 2, "step_cap": 1, "checkout": 1, "error": 1, "other": 0}
     assert f["A"].leave_by_section == {"s-price": 2}
     assert f["A"].median_steps_to_first_step == 3.0 and f["A"].error_share == pytest.approx(0.2)
     assert f["B"].add_to_cart_rate == 1.0 and f["B"].reached_checkout_rate == 1.0
 
 
 def test_pairing_unpaired_and_errors_counted():
-    rs = [rec("p1", 1, first=True), rec("p1", 1, "B", first=False),
-          rec("p2", 2), rec("p2", 2, "B", error=True),
+    rs = [rec("p1", 1, first=True), rec("p1", 1, "B", edit="x", first=False),
+          rec("p2", 2), rec("p2", 2, "B", edit="x", error=True),
           rec("p3", 3),                      # unpaired A
-          rec("p4", 4, "B"),                 # unpaired B
-          rec("p5", 5), rec("p5", 9, "B")]   # same persona, different seed: unpaired under persona_seed
+          rec("p4", 4, "B", edit="x"),                 # unpaired B
+          rec("p5", 5), rec("p5", 9, "B", edit="x")]   # same persona, different seed: unpaired under persona_seed
     ps = sc.pairs(rs)
     assert ps.pairs == [(1, 0)]
     assert len(ps.unpaired_a) == 2 and len(ps.unpaired_b) == 2 and len(ps.excluded_error) == 1
-    assert ps.errors_b == 1 and ps.counts()["error_rule"] == "exclude"
+    assert ps.errors_b == 1 and "dropped" in ps.counts()["error_rule"]
     assert sc.pairs(rs, match="persona").n == 2
-    assert sc.pairs(rs, errors="as_failure").n == 2
-    c = sc.compare(rs, n_boot=200)
+    c = sc.compare(rs, "A", "B", edit="x", n_boot=200)
     assert any("unpaired" in x for x in c.notes) and any("error" in x for x in c.notes)
 
 
 def test_compare_difference_and_exposure():
-    rs = crowd((50, 40, 10), None, 200)
-    c = sc.compare(rs, n_boot=500)
+    rs = crowd((50, 40, 10), None, 200, edit="e1")
+    c = sc.compare(rs, "A", "B", edit="e1", n_boot=500)
     assert c.primary.diff == pytest.approx(-0.15) and c.primary.n01 == 10 and c.primary.n10 == 40
     assert c.primary.ci[0] < -0.15 < c.primary.ci[1]
     assert c.primary.p_b_lower < 0.001 and c.primary.p_b_higher > 0.99
@@ -97,12 +96,12 @@ def test_null_passes_symmetry_and_asymmetry_fails():
         for _ in range(cnt):
             rs += [rec(f"p{i}", i, "A", first=kind[0] == "1"), rec(f"p{i}", i + 1000, "B", first=kind[1] == "1")]
             i += 1
-    r = sc.aa_null_symmetry(rs, n_boot=200)
+    r = sc.aa_null_symmetry(rs, "A", "B", n_boot=200)
     assert r.passed and r.n == 300 and r.verdict == "pass"
     skew = [x for x in rs]
     for j in range(30):  # make 15 more A-only
         skew += [rec(f"q{j}", j, "A", first=True), rec(f"q{j}", j + 99, "B", first=False)]
-    assert not sc.aa_null_symmetry(skew, n_boot=200).passed
+    assert not sc.aa_null_symmetry(skew, "A", "B", n_boot=200).passed
 
 
 def test_determinism_reports_both():
@@ -114,7 +113,7 @@ def test_determinism_reports_both():
         sb = [{"step": 0, "action": {"type": "click", "target": "e-0"}, "target": None},
               {"step": 1, "action": {"type": "click", "target": "e-1" if i else "e-9"}, "target": None}]
         rs.append(rec(f"p{i}", i, "B", first=True, steps=sb))  # one sequence differs
-    d = sc.determinism_rate(rs)
+    d = sc.determinism_rate(rs, "A", "B")
     assert d.sequence_differs == 1 and d.outcome_differs == 0 and d.sequence_rate == 0.1
     assert "nondeterministic" in d.verdict
 
@@ -161,7 +160,7 @@ def test_endings_flag_threshold_and_coherence():
 
 
 def _ok_results():
-    aa = sc.aa_null_symmetry(crowd((50, 5, 5), None, 100), n_boot=50)
+    aa = sc.aa_null_symmetry(crowd((50, 5, 5), None, 100), "A", "B", n_boot=50)
     mech = sc.defect_test(crowd((60, 40, 0), None, 150, edit="remove-add-to-cart"), "remove-add-to-cart", n_boot=50)
     d = (crowd((60, 30, 5), None, 200, edit="hide-price") + crowd((60, 30, 5), None, 200, edit="vague-cta")
          + crowd((60, 8, 8), None, 200, edit="pricing-below-fold"))
@@ -183,7 +182,7 @@ def test_go_all_pass_then_each_criterion_fails():
         assert [c.passed for c in sc.go_no_go(r).criteria][num - 1] is False   # not run
     # genuine failures
     r = dict(base)
-    r["aa"] = sc.aa_null_symmetry(crowd((50, 30, 2), None, 100), n_boot=50)
+    r["aa"] = sc.aa_null_symmetry(crowd((50, 30, 2), None, 100), "A", "B", n_boot=50)
     assert not sc.go_no_go(r).criteria[0].passed
     r = dict(base)
     r["mechanical"] = sc.defect_test(crowd((60, 2, 2), None, 100, edit="m"), "m", n_boot=50)
@@ -209,11 +208,12 @@ def test_go_all_pass_then_each_criterion_fails():
 
 def test_render_markdown_label_and_no_none_nan():
     rs = crowd((60, 30, 5), None, 200, edit="hide-price") + [rec("z", 1, "A", error=True)]
-    rep = sc.score(rs, n_boot=50)
-    md = sc.render_markdown(rep, commit="abc1234", model="qwen-test")
-    assert sc.MOCK_LABEL in md and "abc1234" in md and "qwen-test" in md and "nominal" in md
+    rep = sc.score(rs, baseline_crowd="c1", n_boot=50)
+    md = sc.render_markdown(rep, commit="abc1234")
+    assert sc.MOCK_LABEL in md and "abc1234" in md and "qwen-test" in md and "pc1" in md and "nominal" in md
+    assert "Pairing:" not in md or "personas only on A" in md and "EVERY session" in md
     assert not re.search(r"\bNone\b|\bnan\b|\binf\b", md)
-    empty = sc.render_markdown(sc.score([], n_boot=50), commit="c", model="m")
+    empty = sc.render_markdown(sc.score([], baseline_crowd="c1", n_boot=50), commit="c")
     assert not re.search(r"\bNone\b|\bnan\b", empty) and sc.MOCK_LABEL in empty
     json.dumps(rep.to_dict(), default=str)
 
@@ -269,3 +269,106 @@ def test_aa_with_zero_discordant_pairs_passes_but_is_labelled_a_pipeline_check()
     rs = [rec(f"z{i}", i, v, first=i % 2 == 0, crowd="c1" if v == "A" else "aa") for i in range(40) for v in "AB"]
     r = sc.aa_null_symmetry(rs, "A", "B")
     assert r.passed and r.p_value == 1.0 and "pipeline check" in r.verdict
+
+
+# ---- the independent review's fixes (3.3)
+
+def test_duplicate_keys_raise_instead_of_resolving_by_file_order():
+    rs = [rec("p1", 1), rec("p1", 1, "B", edit="x", error=True), rec("p1", 1, "B", edit="x", first=True)]
+    rs[2]["session_id"] = "c1/p1/B-retry"
+    with pytest.raises(sc.DuplicateSessions, match="duplicate pairing keys"):
+        sc.pairs(rs, edit="x")
+
+
+def test_a_session_on_both_sides_and_pooled_crowds_are_refused():
+    rs = [rec(f"p{i}", i, first=i % 2 == 0) for i in range(10)]
+    with pytest.raises(ValueError, match="both sides"):
+        sc.aa_null_symmetry(rs, "A", "A")                      # a session paired with itself would pass trivially
+    base = [rec(f"p{i}", i, crowd="base") for i in range(10)]
+    rerun = [rec(f"p{i}", i, crowd="aa") for i in range(10)]   # same persona AND seed: duplicates when pooled
+    with pytest.raises(ValueError, match="both sides"):
+        sc.determinism_rate(base + rerun, "A", {"crowd_id": "aa"})   # the A selector pools the re-run too
+    with pytest.raises(sc.DuplicateSessions):
+        sc.pairs(base + rerun, "A", "B")           # pooled A sessions share persona and seed
+    assert sc.determinism_rate(base + rerun, {"crowd_id": "base"}, {"crowd_id": "aa"}).n == 10
+
+
+def test_edit_must_be_named():
+    with pytest.raises(ValueError, match="explicit edit"):
+        sc.compare([], "A", "B", edit="")
+    with pytest.raises(TypeError):
+        sc.defect_test([])                                      # no edit=None pooling default
+    with pytest.raises(TypeError):
+        sc.invariance_test([])
+
+
+def test_mixed_model_or_prompt_commit_in_one_comparison_fails():
+    rs = crowd((50, 10, 0), None, 100, edit="x")
+    rs[1]["model"] = "other-model"
+    with pytest.raises(sc.MixedProvenance):
+        sc.pairs(rs, edit="x")
+    rs[1]["model"] = "qwen-test"
+    rs[1]["prompt_commit"] = "pc2"
+    with pytest.raises(sc.MixedProvenance):
+        sc.defect_test(rs, "x")
+
+
+def test_incomplete_edit_is_flagged_not_scored_as_complete():
+    rs = crowd((20, 20, 0), None, 40, edit="hide-price")        # 40 pairs, a clear fall, but the pilot needs 100
+    r = sc.defect_test(rs, "hide-price")
+    assert r.incomplete and not r.passed and "incomplete (40 of 100" in r.verdict
+    inv = sc.invariance_test(crowd((20, 0, 0), None, 40, edit="rename-classes"), "rename-classes")
+    assert inv.classification == "incomplete" and not inv.holm_adjusted and "NOT Holm-adjusted" in inv.verdict
+    ss = sc.SampleSize("defect", 100, 0.6, 400, 440, 100, 250, 250, "cap", True)
+    big = crowd((60, 8, 8), None, 250, edit="hide-price")
+    u = sc.defect_test(big, "hide-price", sample_size=ss)
+    assert not u.passed and u.underpowered and "underpowered" in u.verdict
+    short = sc.defect_test(crowd((60, 30, 0), None, 120, edit="hide-price"), "hide-price", sample_size=ss)
+    assert short.incomplete and "of 250 required" in short.verdict      # the pilot's target is the requirement
+
+
+def test_pipeline_check_wording_and_a4_rule():
+    r = sc.invariance_test(crowd((40, 0, 0), None, 150, edit="rename-classes"), "rename-classes")
+    assert r.classification == "pass" and "zero discordant pairs on the first-step outcome" in r.verdict
+    assert "all sessions identical" not in r.verdict
+
+
+def test_holm_levels_only_for_tested_hypotheses():
+    rs = (crowd((60, 30, 5), None, 200, edit="d1") + crowd((60, 8, 8), None, 200, edit="d2")
+          + crowd((60, 20, 4), None, 200, edit="d3"))
+    fam = sc.defect_family(rs, ["d1", "d2", "d3"], n_boot=50)
+    # order by p: d1 (tested at 0.05/3, rejected), d3 (0.05/2, rejected), d2 (0.05, not rejected): all three tested
+    assert fam.results["d2"].threshold == pytest.approx(0.05)
+    rs = (crowd((60, 8, 8), None, 200, edit="d1") + crowd((60, 8, 7), None, 200, edit="d2")
+          + crowd((60, 20, 4), None, 200, edit="d3"))
+    fam = sc.defect_family(rs, ["d1", "d2", "d3"], n_boot=50)
+    # d3 first and rejected; the next one fails, so the last is never tested
+    assert sorted((r.threshold is None) for r in fam.results.values()) == [False, False, True]
+
+
+def test_unknown_endings_are_counted_as_other_and_zero_sessions_fail_criterion_5():
+    rs = [rec("a", 1), rec("b", 2, end="timeout"), rec("c", 3, end="step_cap")]
+    f = sc.funnel(rs)["A"]
+    assert f.endings["other"] == 1 and sum(f.endings.values()) == 3
+    en = sc.ending_mix(rs)
+    assert en.shares["other"]["count"] == 1
+    assert not sc.go_no_go({"endings": sc.ending_mix([])}).criteria[4].passed
+    assert "no sessions" in sc.go_no_go({"endings": sc.ending_mix([])}).criteria[4].reason
+
+
+def test_edit_roles_come_from_the_manifest():
+    roles = sc.edit_roles()
+    assert roles["mechanical"] == "remove-add-to-cart" and sc.PRICE_EDIT in roles["defects"]
+    assert set(roles["invariance"]) == {"paraphrase-copy", "reorder-footer", "rename-classes"}
+
+
+def test_score_scopes_by_crowd_lists_missing_edits_and_prints_pairing():
+    rs = (crowd((60, 30, 5), None, 200, edit="hide-price")
+          + [dict(r, crowd_id="aa", session_id=r["session_id"].replace("c1", "aa"), seed=r["seed"] + 5000)
+             for r in crowd((50, 5, 5), None, 100) if r["page_version"] == "A"])
+    ss = {"hide-price": sc.SampleSize("defect", 100, 0.2, 150, 165, 100, 250, 165, None, False)}
+    rep = sc.score(rs, baseline_crowd="c1", aa_crowd="aa", sample_sizes=ss, n_boot=50)
+    assert "aa" in rep.results and "defects" not in rep.results and "invariance" not in rep.results
+    assert any("vague-cta" in x for x in rep.not_run) and rep.sample_sizes == ss
+    md = sc.render_markdown(rep, commit="c")
+    assert "## Not run" in md and "Pairing:" in md and "personas only on A" in md
