@@ -207,10 +207,148 @@ def test_the_cli_takes_seed_fraction_mode_and_pool_and_refuses_unfinished_stages
     (tmp_path / "edit-x.done.json").write_text("{}")
     recs, used = C.load_pool(tmp_path, "baseline,edits")
     assert len(recs) == 50 and len(used) == 2
-    assert C.main(["--dir", str(tmp_path), "--pool", "baseline,edits", "--checker-model", "m", "--dry-run",
-                   "--sample-seed", "3", "--fraction", "0.5", "--mode", "both"]) == 0
+    args = ["--dir", str(tmp_path), "--pool", "baseline,edits", "--checker-model", "m", "--dry-run",
+            "--sample-seed", "3", "--fraction", "0.5", "--mode", "both"]
+    assert C.main(args + ["--allocation", "reserve"]) == 0
     out = capsys.readouterr().out
     assert "10 relabelled never-exposed copies excluded" in out and "seed 3, fraction 0.5, mode both" in out
+    with pytest.raises(SystemExit):                                              # no default allocation, not even test2
+        C.main(args)
+    assert "--allocation" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        C.main(args + ["--allocation", "not-an-allocation"])
+
+
+# ---------------------------------------------------------------- spend: allocation and the GPU clock (quick)
+
+RATE = 0.001192
+
+
+class _Time:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _metered(tmp_path, monkeypatch, seconds_per_session=10.0):
+    """A meter on a temp ledger with a fake clock, and a fake session that makes one metered call and takes time."""
+    from dataclasses import replace
+    from ecosim.infrastructure.spend import Meter, Prices
+    now = _Time()
+    meter = Meter(tmp_path / "ledger.jsonl", prices=replace(Prices(), gpu_usd_per_hour=RATE * 3600.0), clock=now)
+
+    async def fake_session(env, rec, llm, *, meter, allocation, **kw):
+        now.t += seconds_per_session
+        u = Usage(4000, 2400, 300, 2.0)
+        meter.charge(allocation, u)
+        return C.SessionStepCheck(rec["session_id"], rec["page_version"], usage=u,
+                                  steps=[{"step": 0, "crowd_type": "click_other", "checker_type": "click_other",
+                                          "type_match": True, "exact_match": True}])
+    monkeypatch.setattr(C, "_check_session", fake_session)
+    return meter, now
+
+
+def _ledger(meter):
+    return [json.loads(x) for x in open(meter.path) if x.strip()]
+
+
+def test_gpu_clock_makes_the_ledger_equal_gpu_seconds_times_rate(tmp_path, monkeypatch):
+    meter, now = _metered(tmp_path, monkeypatch)
+    recs = [rec(i, "A") for i in range(3)]
+    rep = run(C.check(None, recs, llm=None, frac=1.0, checker_model="m", meter=meter, allocation="reserve",
+                      gpu_clock=True, gpu_usd_per_second=RATE, cold_start_seconds=200.0, concurrency=1,
+                      browser_factory=_NullBrowser, apply_fn=lambda *a: None))
+    rows = _ledger(meter)
+    assert {r["alloc"] for r in rows} == {"reserve"}                             # nothing lands on test2
+    calls = [r for r in rows if "prompt" in r]
+    assert len(calls) == 3 and all(r["usd"] == 0 and r["token_usd"] > 0 for r in calls)   # tokens kept, at $0
+    c = rep["cost"]
+    assert c["gpu"]["seconds"] == pytest.approx(30.0) and c["gpu"]["usd_per_second"] == RATE
+    assert c["cold_start"] == {"seconds": 200.0, "usd": pytest.approx(200.0 * RATE)}
+    assert c["usd"] == pytest.approx(230.0 * RATE) and c["usd_per_step"] == pytest.approx(230.0 * RATE / 3)
+    assert meter.spent("reserve") == pytest.approx(230.0 * RATE) and meter.spent("test2") == 0
+    assert sum(r.get("gpu_seconds", 0) for r in rows) == pytest.approx(230.0)    # every charged dollar is a GPU second
+    assert c["allocation"] == "reserve" and c["token_usd"] == pytest.approx(3 * calls[0]["token_usd"])
+    md = C.render_markdown(rep)
+    assert "GPU clock: 30.0 s" in md and "allocation `reserve`" in md and "not charged" in md
+
+
+def test_without_the_clock_the_report_says_token_prices(tmp_path, monkeypatch):
+    meter, now = _metered(tmp_path, monkeypatch)
+    rep = run(C.check(None, [rec(0, "A")], llm=None, frac=1.0, checker_model="m", meter=meter, allocation="reserve",
+                      concurrency=1, browser_factory=_NullBrowser, apply_fn=lambda *a: None))
+    assert rep["cost"]["basis"].startswith("token prices") and "gpu" not in rep["cost"]
+    assert meter.spent("reserve") == pytest.approx(rep["cost"]["usd"]) and rep["cost"]["usd"] > 0
+    with pytest.raises(ValueError, match="needs a meter"):
+        run(C.check(None, [rec(0, "A")], llm=None, frac=1.0, checker_model="m", gpu_clock=True))
+
+
+def test_cold_start_is_charged_once_in_both_mode_and_a_full_budget_stops_before_any_call(tmp_path, monkeypatch):
+    meter, now = _metered(tmp_path, monkeypatch)
+    seen = []
+
+    async def steps(store, sample, **kw):
+        seen.append(("steps", kw.get("cold_start_seconds", 0.0)))
+        return C.StepCheck()
+
+    async def outcomes(store, sample, **kw):
+        seen.append(("outcomes", kw.get("cold_start_seconds", 0.0)))
+        return C.OutcomeCheck()
+    monkeypatch.setattr(C, "check_steps", steps)
+    monkeypatch.setattr(C, "check_outcomes", outcomes)
+    rep = run(C.check(None, [rec(0, "A")], llm=None, frac=1.0, mode="both", checker_model="m", meter=meter,
+                      allocation="reserve", gpu_clock=True, gpu_usd_per_second=RATE, cold_start_seconds=100.0))
+    assert seen == [("steps", 0.0), ("outcomes", 0.0)]
+    assert [r["gpu_seconds"] for r in _ledger(meter) if r.get("note") == "checker cold start"] == [100.0]
+    assert meter.spent("reserve") == pytest.approx(100.0 * RATE) and rep["stopped"] is None
+    seen.clear()
+    rep = run(C.check(None, [rec(0, "A")], llm=None, frac=1.0, mode="both", checker_model="m", meter=meter,
+                      allocation="reserve", gpu_clock=True, gpu_usd_per_second=RATE, cold_start_seconds=5000.0))
+    assert rep["stopped"] == "budget" and seen == [] and rep["cost"]["cold_start"]["usd"] == 0.0
+    assert meter.spent("reserve") == pytest.approx(100.0 * RATE)                 # the refused charge was not recorded
+
+
+def test_the_cli_charges_the_named_allocation_by_gpu_time_and_refuses_to_guess_the_rate(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("ecosim.simulation.episode_logger.read_jsonl",
+                        lambda path: [json.loads(x) for x in open(path) if x.strip()])
+    pool = tmp_path / "smoke.jsonl"
+    pool.write_text("".join(json.dumps(rec(i, "A")) + "\n" for i in range(3)))
+    ledger = tmp_path / "ledger.jsonl"
+    monkeypatch.setenv("ECOSIM_SPEND_LEDGER", str(ledger))
+    monkeypatch.delenv("ECOSIM_GPU_USD_PER_SECOND", raising=False)
+    monkeypatch.delenv("ECOSIM_GPU_USD_PER_HOUR", raising=False)
+    args = ["--dir", str(tmp_path / "out"), "--pool", str(pool), "--checker-model", "m", "--fraction", "1.0",
+            "--allocation", "reserve", "--out", str(tmp_path / "rep")]
+    with pytest.raises(SystemExit, match="no GPU price"):
+        C.main(args)
+    assert not ledger.exists()                                                   # refused before anything was charged
+
+    got = {}
+
+    async def fake_check(store, recs, **kw):
+        got.update(kw)
+        with kw["meter"].gpu_clock(kw["allocation"], kw["gpu_usd_per_second"]) as clock:
+            kw["meter"].charge(kw["allocation"], Usage(4000, 2400, 300, 2.0))
+            usd_cold = kw["meter"].charge_gpu_seconds(kw["allocation"], kw["cold_start_seconds"], "checker cold start")
+        return {"stopped": None, "cost": {"usd": clock.usd + usd_cold, "gpu": {"seconds": clock.seconds},
+                                          "cold_start": {"seconds": kw["cold_start_seconds"], "usd": usd_cold}}}
+    monkeypatch.setattr(C, "check", fake_check)
+    monkeypatch.setattr(C, "render_markdown", lambda rep: "md")
+    monkeypatch.setattr(C, "checker_client_from_env", lambda: None)
+    monkeypatch.setattr("ecosim.world.store.load_store", lambda slug: None)
+    monkeypatch.setenv("ECOSIM_GPU_USD_PER_SECOND", "0.000553")                  # the flag wins over the environment
+    assert C.main(args + ["--gpu-usd-per-second", str(RATE), "--cold-start-seconds", "100"]) == 0
+    assert got["allocation"] == "reserve" and got["gpu_clock"] is True and got["gpu_usd_per_second"] == RATE
+    rows = [json.loads(x) for x in open(ledger) if x.strip()]
+    assert {r["alloc"] for r in rows} == {"reserve"}
+    cold = [r for r in rows if r.get("note") == "checker cold start"]
+    assert len(cold) == 1 and cold[0]["usd"] == pytest.approx(100 * RATE)        # the same rate as the clock's
+    assert sum(r["usd"] for r in rows) == pytest.approx(sum(r.get("gpu_seconds", 0) for r in rows) * RATE)
+    assert "charged to reserve" in capsys.readouterr().out
+    monkeypatch.setenv("ECOSIM_GPU_USD_PER_SECOND", "0.000553")                  # without the flag, the environment
+    assert C.main(args) == 0 and got["gpu_usd_per_second"] == 0.000553
 
 
 # ---------------------------------------------------------------- the real browser (slow)
