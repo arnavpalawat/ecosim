@@ -11,6 +11,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+browser = ["playwright==1.66.1"]  # 1.2+; then: python -m playwright install chromium
+deploy = ["modal==1.7.0"]        # 2.1: Modal client (the vLLM server runs remotely)
 
 [tool.setuptools.packages.find]
 include = ["ecosim*"]

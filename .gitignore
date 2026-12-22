@@ -13,3 +13,9 @@ __pycache__/
 .venv/
 build/
 dist/
+
+# Parallel agent worktrees (one per micro-phase lane)
+.worktrees/
+
+# Local-only data: downloaded datasets, copies of third-party stores (this repo is public)
+data/
