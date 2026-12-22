@@ -46,14 +46,20 @@ how many (`excluded_relabelled`). `choose_sample` itself is unchanged and stays 
 (`failed`: session id and error, listed in the report) and the other sessions finish and count. Only `BudgetExceeded`
 stops the run (clean, `stopped="budget"`).
 
-**Command line.** `python -m ecosim.evaluation.checker --checker-model <model> [--dir results/test2]
-[--pool baseline,edits] [--fraction 0.10] [--sample-seed 0] [--mode steps|outcomes|both] [--prompt-commit <hash>]
-[--cold-start-seconds N] [--out <stem>] [--dry-run]`. The pool is a comma list of `baseline`, `determinism`,
+**Command line.** `python -m ecosim.evaluation.checker --checker-model <model> --allocation <name>
+[--gpu-usd-per-second R] [--dir results/test2] [--pool baseline,edits] [--fraction 0.10] [--sample-seed 0]
+[--mode steps|outcomes|both] [--prompt-commit <hash>] [--cold-start-seconds N] [--out <stem>] [--dry-run]`.
+`--allocation` is required and has no default (`test2` for the pre-registered check, `reserve` for a smoke test).
+A real run needs the served GPU's price, from `--gpu-usd-per-second` or `ECOSIM_GPU_USD_PER_SECOND` (H100:
+0.001192), and is refused without it: the run holds the meter's GPU clock on the allocation, as `run_crowd` does,
+so the ledger is charged wall seconds x that rate, token rows are $0, and the report's cost is the GPU figure with
+the token-priced figure beside it. `--cold-start-seconds` (GPU time already spent before the command) is charged
+once, also in `--mode both`. The pool is a comma list of `baseline`, `determinism`,
 `null-symmetry`, `edits` (every `edit-*.jsonl`), `all`, or `.jsonl` paths; a stage with no `.done.json` is refused
 (an incomplete stage is never sampled). `--dry-run` prints the sample size and the exclusions with no model call.
 The report (`<dir>/checker-<mode>.md` and `.json`) records the sample seed, fraction, mode, pool, population,
 exclusions and per-version counts, so a sample can be reproduced. Model access is from the environment, as for the
-runner (`ECOSIM_LLM_BASE_URL`, `ECOSIM_LLM_MODEL`, `ECOSIM_LLM_API_KEY`); costs go to the `test2` allocation.
+runner (`ECOSIM_LLM_BASE_URL`, `ECOSIM_LLM_MODEL`, `ECOSIM_LLM_API_KEY`).
 
 **The prompt is the crowd's prompt, shopper memory included.** The session loop puts a "what you've already looked
 at" block in the shopper's prompt (a `SeenTracker`: sections that have been in view on this page, sections not yet
@@ -150,7 +156,7 @@ the command that needs it (`set -a; . ~/.config/ecosim/llm.env; set +a`), never 
 
 1. **Before any GPU second:** `$PY -m modal app list` (no `ecosim` app deployed). Make the 3-session pool:
    the first 3 records of the session file the lead names, copied to a scratch `.jsonl`. Dry run (no model call):
-   `$PY -m ecosim.evaluation.checker --checker-model Qwen/Qwen4-35B-A3B-FP8 --dir <scratch> --pool <scratch>/smoke3.jsonl --fraction 1.0 --mode steps --dry-run`
+   `$PY -m ecosim.evaluation.checker --checker-model Qwen/Qwen4-35B-A3B-FP8 --dir <scratch> --pool <scratch>/smoke3.jsonl --fraction 1.0 --mode steps --allocation reserve --dry-run`
    must print `3 sampled`.
 2. **Deploy** (no GPU yet; `min_containers=0`): `$PY -m modal deploy scripts/modal_vllm_checker.py`; note the URL.
 3. **Start the clock and a watchdog, then warm up.** Record `T0`. Start a background guard that runs
@@ -161,19 +167,24 @@ the command that needs it (`set -a; . ~/.config/ecosim/llm.env; set +a`), never 
    `max_tokens` 700): record `message.reasoning` / `reasoning_content` (must be empty), `<think>` text in `content`
    (must be none), valid JSON, prompt and completion tokens. If reasoning is not empty or the JSON is invalid: stop
    the app and report; do not run the sessions.
-5. **Real run, at once:**
-   `ECOSIM_SPEND_LEDGER=<scratch>/smoke-ledger.jsonl ECOSIM_LLM_BASE_URL=<url>/v1 ECOSIM_LLM_MODEL=Qwen/Qwen4-35B-A3B-FP8 $PY -m ecosim.evaluation.checker --checker-model Qwen/Qwen4-35B-A3B-FP8 --crowd-model <from the records> --dir <scratch> --pool <scratch>/smoke3.jsonl --fraction 1.0 --mode steps --concurrency 3 --out <scratch>/checker-smoke`
-   The CLI charges token prices to `test2` on whatever ledger it is given and has no `--allocation` flag, so the smoke
-   run points it at a **scratch ledger** (kept: its rows hold tokens and latency per call). The project ledger is
-   charged in step 7 only.
+5. **Real run, at once.** `PRE` = seconds from `T0` to now (cold start, warm-up, probe), measured in the same
+   shell command that starts the CLI:
+   `ECOSIM_LLM_BASE_URL=<url>/v1 ECOSIM_LLM_MODEL=Qwen/Qwen4-35B-A3B-FP8 $PY -m ecosim.evaluation.checker --checker-model Qwen/Qwen4-35B-A3B-FP8 --crowd-model <from the records> --prompt-commit <the sessions' commit> --dir <scratch> --pool <scratch>/smoke3.jsonl --fraction 1.0 --mode steps --concurrency 3 --allocation reserve --gpu-usd-per-second 0.001192 --cold-start-seconds $PRE --out <scratch>/checker-smoke`
+   The CLI charges `PRE` once, holds the meter's GPU clock on `reserve` while it runs (token rows are $0), and
+   prints and reports the clock's seconds (`cost.gpu.seconds`). This is the real ledger; nothing goes to `test2`.
 6. **Stop, the moment the CLI returns or on any failure:** `$PY -m modal app stop -y ecosim-vllm-checker`; record
    `T1` when it returns; `$PY -m modal app list` must show the app `stopped` with 0 tasks. Cancel the watchdog.
-7. **Ledger = GPU seconds x rate.** GPU seconds are taken as `T1 - T0` (first request sent to stop confirmed: an
-   upper bound on the container's life, so cold start and any idle are included). One row on the project ledger:
-   `ECOSIM_GPU_USD_PER_HOUR=4.2912 $PY -c "from ecosim.infrastructure.spend import Meter; print(Meter().charge_gpu_seconds('reserve', <T1-T0>, '3.5 checker smoke'))"`
-   (4.2912/3600 = 0.001192 exactly; the default 4.29 would give 0.0011917). Check: `spent('reserve')` rose by
-   seconds x 0.001192. Not in that rate: Modal bills the 48 GiB of host RAM and the CPU separately (about 9% more by
-   the estimate below, unverified); say so next to the number.
+7. **Ledger = GPU seconds x rate, with no second counted twice.** GPU seconds are `T1 - T0` (first request sent to
+   stop confirmed: an upper bound on the container's life). The CLI has charged `PRE + cost.gpu.seconds`. The rest,
+   `REST = (T1 - T0) - PRE - cost.gpu.seconds` (the CLI's start-up and exit, and the stop), is one explicit row:
+   `ECOSIM_GPU_USD_PER_HOUR=4.2912 $PY -c "from ecosim.infrastructure.spend import Meter; print(Meter().charge_gpu_seconds('reserve', <REST>, '3.5 checker smoke: after the CLI, until stopped'))"`
+   (4.2912/3600 = 0.001192). If the CLI died before charging anything, `REST` is all of `T1 - T0`. Check:
+   `spent('reserve')` rose by `(T1 - T0) x 0.001192`. Not in that rate: Modal bills the 48 GiB of host RAM and the
+   CPU separately (about 9% more by the estimate below, unverified); say so next to the number.
+
+**For the pre-registered check** the same three windows apply with `--allocation test2`: `--cold-start-seconds` for
+the time before the CLI, the CLI's own clock, and one explicit `charge_gpu_seconds('test2', ...)` for the seconds
+between the CLI's end and the confirmed stop.
 
 ## Cost estimate
 
