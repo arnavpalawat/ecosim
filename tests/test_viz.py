@@ -1,4 +1,4 @@
-"""Tests for ecosim.visualization, written from the viewer data contract (schema_version 0.2-draft)."""
+"""Tests for ecosim.visualization: the viewer reads real session logs (docs/logs.md) plus its own pages.json."""
 
 from __future__ import annotations
 
@@ -14,6 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from types import SimpleNamespace as NS
+
+from ecosim.config.action_config import Action
+from ecosim.simulation.episode_logger import SessionLog, validate_record
 from ecosim.visualization import records, schema
 from ecosim.visualization.server import Handler
 
@@ -50,36 +54,47 @@ def make_pages(**page_over):
     }
 
 
-def make_state():
-    return {
-        "stage": "explore",
-        "beliefs": [{"object": "o", "attribute": "a", "judgement": "j", "evidence": "e", "confidence": 0.5}],
-        "doubts": [],
-        "intention": "look",
-    }
+HASH = {"A": "sha256:aaaa", "B": "sha256:bbbb"}
 
 
-def make_session(sid="s1", pid="p1", version="A", page_hash="sha256:aaaa", **over):
-    rec = {
-        "schema_version": "0.2-draft",
-        "session_id": sid,
-        "crowd_id": "c1",
-        "store": "s",
-        "page_version": version,
-        "page_hash": page_hash,
-        "edit": None,
-        "seed": 1,
-        "model": "m",
-        "persona": {"persona_id": pid},
-        "first_exposure_step": None,
-        "steps": [
-            {"step": 0, "section": "hero", "state": make_state(), "action": {"type": "scroll_to", "section": "features"}},
-            {"step": 1, "section": "features", "state": make_state(), "action": {"type": "click", "id": "buy"}},
-        ],
-        "outcome": {"type": "add_to_cart", "step": 1, "section": "features"},
-    }
-    rec.update(over)
-    return rec
+def fake_obs(in_view):
+    """What the logger reads from an observation of the make_pages() page, with one section filling the screen."""
+    top, bottom = {"hero": (0, 400), "features": (400, 1000)}[in_view]
+    return NS(url="/index.html", obs_hash=f"sha256:{in_view}", viewport=NS(scroll_y=top, height=bottom - top),
+              sections=[NS(id="hero", heading="Hero", tag="", y_top=0, y_bottom=400),
+                        NS(id="features", heading="Features", tag="", y_top=400, y_bottom=1000)],
+              elements=[NS(id="h1", role="heading", name="Hello"), NS(id="buy", role="button", name="Buy")])
+
+
+def make_session(pid="p1", version="A", crowd="c1", edit=None, forked_from=None, persona=True, end="step_cap"):
+    """A real record from the real logger: scroll from hero to features, then click Buy (an add to cart).
+    On version B the Buy button is what the edit changed, so the second step is the first exposure."""
+    log = SessionLog.start(crowd_id=crowd, store="s", page_version=version, edit=edit, entry_path="/index.html",
+                           seed=1, model="m", prompt_commit="abc1234", variant="full" if persona else "no_persona",
+                           persona={"persona_id": pid} if persona else None, forked_from=forked_from,
+                           started_at="2026-12-22T18:00:00Z")
+    state = {"stage": "explore", "beliefs": [], "doubts": [], "intention": "look"}
+    plain = NS(purchase_intent=False, purchase_kind=None, navigated=False, error=None)
+    buy = NS(purchase_intent=True, purchase_kind="add_to_cart", navigated=False, error=None)
+    log.add_step(obs=fake_obs("hero"), state=state, action=Action("scroll_to", "features"), info=plain,
+                 page_hash=HASH[version], exposed=False)
+    log.add_step(obs=fake_obs("features"), state=state, action=Action("click", "buy"), info=buy,
+                 page_hash=HASH[version], exposed=version == "B")
+    if end == "leave":
+        log.add_step(obs=fake_obs("features"), state=state, action=Action("leave"), info=plain,
+                     page_hash=HASH[version], exposed=version == "B")
+    return log.finish(end)
+
+
+def two_page_docs():
+    """Pages A and B, and one shopper's session on each; the B session forks from A at its first exposure."""
+    pages = make_pages()
+    b = copy.deepcopy(pages["pages"]["A"])
+    b.update(page_hash=HASH["B"], edit="edit-1", changed_ids=["buy"])
+    pages["pages"]["B"] = b
+    base = make_session()
+    fork = make_session(version="B", edit="edit-1", forked_from={"session_id": base["session_id"], "step": 1})
+    return pages, base, fork
 
 
 def bundle(sessions=None, pages=None):
@@ -105,21 +120,6 @@ def test_minimal_valid_bundle_clean():
     assert warnings == []
 
 
-def test_constants():
-    assert schema.SCHEMA_VERSION == "0.2-draft"
-    assert "explore" in schema.STAGES and "confirm" in schema.STAGES
-    assert "scroll_to" in schema.ACTION_TYPES and "leave" in schema.ACTION_TYPES
-    assert "step_cap" in schema.OUTCOME_TYPES
-    assert "heading" in schema.ROLES and "rating" in schema.ROLES
-
-
-def test_optional_keys_may_be_absent():
-    rec = make_session()
-    for k in ("crowd_id", "edit", "model", "first_exposure_step"):
-        rec.pop(k)
-    assert schema.check_session(rec) == []
-
-
 def test_unknown_role_allowed():
     pages = make_pages()
     pages["pages"]["A"]["sections"][0]["elements"][0]["role"] = "carousel"
@@ -129,214 +129,148 @@ def test_unknown_role_allowed():
 
 # ---------------------------------------------------------------- session rules
 
-@pytest.mark.parametrize("key", ["schema_version", "session_id", "store", "page_version", "page_hash",
-                                 "seed", "persona", "steps", "outcome"])
-def test_session_required_key_missing(key):
+def test_a_record_from_the_real_logger_needs_no_mapping():
+    for rec in (make_session(), make_session(end="leave"), make_session(persona=False)):
+        assert rec["schema_version"] == schema.SESSION_SCHEMA_VERSION == "1.0"
+        assert schema.check_session(rec) == []
+
+
+def break_end(r): r["outcome"]["end"] = "bought"
+def break_numbering(r): r["steps"][1]["step"] = 9
+def break_missing(r): del r["prompt_commit"]
+def break_action(r): r["steps"][1]["action"] = {"type": "click", "id": "buy"}
+def break_exposed(r): r["steps"][0]["exposed"] = True
+
+
+@pytest.mark.parametrize("breaker", [break_end, break_numbering, break_missing, break_action, break_exposed])
+def test_session_rules_are_the_loggers_rules(breaker):
     rec = make_session()
-    del rec[key]
-    assert schema.check_session(rec) != []
+    breaker(rec)
+    problems = schema.check_session(rec)
+    assert problems and problems == validate_record(rec)
 
 
-def test_persona_id_required():
-    rec = make_session(persona={"age_band": "18-24"})
-    assert schema.check_session(rec) != []
-
-
-def test_empty_steps_rejected():
-    assert schema.check_session(make_session(steps=[])) != []
-
-
-@pytest.mark.parametrize("key", ["step", "section", "state", "action"])
-def test_step_required_key_missing(key):
-    rec = make_session()
-    del rec["steps"][0][key]
-    assert schema.check_session(rec) != []
-
-
-def test_bad_stage():
-    rec = make_session()
-    rec["steps"][0]["state"]["stage"] = "dither"
-    assert schema.check_session(rec) != []
-
-
-def test_bad_action_type():
-    rec = make_session()
-    rec["steps"][0]["action"] = {"type": "teleport"}
-    assert schema.check_session(rec) != []
-
-
-def test_bad_outcome_type():
-    rec = make_session()
-    rec["outcome"]["type"] = "win"
-    assert schema.check_session(rec) != []
-
-
-def test_step_index_mismatch():
-    rec = make_session()
-    rec["steps"][1]["step"] = 5
-    assert schema.check_session(rec) != []
-
-
-def test_outcome_step_mismatch():
-    rec = make_session()
-    rec["outcome"]["step"] = 0
-    assert schema.check_session(rec) != []
-
-
-def test_outcome_section_mismatch():
-    rec = make_session()
-    rec["outcome"]["section"] = "hero"
-    assert schema.check_session(rec) != []
-
-
-def test_leave_outcome_needs_leave_action():
-    rec = make_session()
-    rec["outcome"]["type"] = "leave"
-    assert schema.check_session(rec) != []
-
-
-def test_leave_outcome_with_leave_action_ok():
-    rec = make_session()
-    rec["steps"][1]["action"] = {"type": "leave"}
-    rec["outcome"]["type"] = "leave"
-    assert schema.check_session(rec) == []
-
-
-@pytest.mark.parametrize("action", [
-    {"type": "click"},
-    {"type": "select_option", "value": "x"},
-    {"type": "select_option", "id": "buy"},
-    {"type": "set_quantity", "id": "buy"},
-    {"type": "set_quantity", "n": 2},
-    {"type": "set_quantity", "id": "buy", "n": 0},
-    {"type": "scroll_to"},
-    {"type": "search"},
-])
-def test_action_missing_required_arg(action):
-    rec = make_session()
-    rec["steps"][0]["action"] = action
-    assert schema.check_session(rec) != []
-
-
-@pytest.mark.parametrize("action", [
-    {"type": "search", "text": "coffee"},
-    {"type": "select_option", "id": "buy", "value": "x"},
-    {"type": "set_quantity", "id": "buy", "n": 2},
-    {"type": "back"},
-    {"type": "read"},
-])
-def test_action_valid_forms(action):
-    rec = make_session()
-    rec["steps"][0]["action"] = action
-    assert schema.check_session(rec) == []
-
-
-def test_target_id_must_match_action_id():
-    rec = make_session()
-    rec["steps"][1]["action"]["target"] = {"id": "other", "role": "button", "text": "x"}
-    assert schema.check_session(rec) != []
-
-
-def test_target_id_matching_ok():
-    rec = make_session()
-    rec["steps"][1]["action"]["target"] = {"id": "buy", "role": "button", "text": "Buy"}
-    assert schema.check_session(rec) == []
-
-
-@pytest.mark.parametrize("k", [-1, 2, 99])
-def test_first_exposure_out_of_range(k):
-    assert schema.check_session(make_session(first_exposure_step=k)) != []
-
-
-def test_first_exposure_in_range_ok():
-    assert schema.check_session(make_session(first_exposure_step=1)) == []
-
-
-def test_negative_usage_rejected():
-    rec = make_session()
-    rec["steps"][0]["usage"] = {"prompt_tokens": -1, "cached_tokens": 0, "completion_tokens": 0}
-    assert schema.check_session(rec) != []
-
-
-def test_problem_names_session_id_in_bundle():
-    bad = make_session(sid="weird-id")
-    bad["steps"][1]["step"] = 9
-    errors, _ = bundle([bad])
-    assert "weird-id" in joined(errors)
+def test_the_retired_draft_format_is_rejected():
+    draft = {"schema_version": "0.2-draft", "session_id": "s1", "store": "s", "page_version": "A",
+             "page_hash": HASH["A"], "seed": 1, "persona": {"persona_id": "p1"}, "first_exposure_step": None,
+             "steps": [{"step": 0, "section": "hero", "state": {"stage": "explore", "beliefs": [], "doubts": [],
+                                                                  "intention": "look"},
+                        "action": {"type": "click", "id": "buy"}}],
+             "outcome": {"type": "add_to_cart", "step": 0, "section": "hero"}}
+    assert schema.check_session(draft)
+    assert schema.check_session("not a record") and schema.check_session(None)
 
 
 # ---------------------------------------------------------------- bundle / cross-file rules
 
+def test_problem_names_session_id_in_bundle():
+    bad = make_session(pid="weird-id")
+    bad["steps"][1]["step"] = 9
+    errors, _ = bundle([bad])
+    assert "c1/weird-id/A" in joined(errors)
+
+
 def test_duplicate_session_id():
-    a = make_session(sid="dup", pid="p1")
-    b = make_session(sid="dup", pid="p2")
-    errors, _ = bundle([a, b])
-    assert errors and "dup" in joined(errors)
+    errors, _ = bundle([make_session(), make_session()])
+    assert errors == ["session c1/p1/A: duplicate session_id"]
 
 
-def test_duplicate_persona_and_page_version():
-    a = make_session(sid="a", pid="p1")
-    b = make_session(sid="b", pid="p1")
-    errors, _ = bundle([a, b])
-    assert errors and "p1" in joined(errors)
+def test_same_shopper_in_two_crowds_is_fine():
+    assert bundle([make_session(), make_session(crowd="c2")]) == ([], [])
+
+
+def test_session_without_a_persona_is_fine():
+    assert bundle([make_session(persona=False)]) == ([], [])
 
 
 def test_unknown_page_version():
-    errors, _ = bundle([make_session(version="Z")])
-    assert errors and "Z" in joined(errors)
+    errors, _ = bundle([make_session(version="B", edit="edit-1")])
+    assert errors == ["session c1/p1/B: page_version 'B' is not in pages.json"]
 
 
-def test_page_hash_mismatch():
-    errors, _ = bundle([make_session(page_hash="sha256:other")])
-    assert errors
+def test_no_step_on_the_page_is_an_error():
+    pages = make_pages(page_hash="sha256:other")
+    errors, warnings = bundle(pages=pages)
+    assert len(errors) == 1 and "no step is on page A" in errors[0] and warnings == []
+
+
+def test_steps_on_other_pages_are_counted_in_one_warning():
+    a, b = make_session(), make_session(pid="p2", end="leave")
+    a["steps"][1].update(page_hash="pv-product", section="s-elsewhere")   # ids of a page pages.json does not have
+    a["steps"][1]["action"]["target"] = a["steps"][1]["target"]["id"] = "e-elsewhere"
+    a["outcome"]["section"] = "s-elsewhere"
+    b["steps"][2]["page_hash"] = b["steps"][1]["page_hash"] = "pv-product"
+    assert validate_record(a) == [] and validate_record(b) == []
+    errors, warnings = bundle([a, b, make_session(pid="p3")])
+    assert errors == []
+    assert len(warnings) == 1 and warnings[0].startswith("3 step(s) in 2 session(s) are on pages that are not in")
 
 
 def test_unknown_section():
     s = make_session()
     s["steps"][0]["section"] = "nowhere"
     errors, _ = bundle([s])
-    assert errors and "nowhere" in joined(errors)
+    assert errors == ["session c1/p1/A: steps[0].section 'nowhere' is not a section of page A"]
 
 
-def test_unresolved_action_id():
+def test_null_section_is_allowed():
     s = make_session()
-    s["steps"][1]["action"]["id"] = "ghost"
-    errors, _ = bundle([s])
-    assert errors and "ghost" in joined(errors)
+    s["steps"][0]["section"] = None
+    assert bundle([s]) == ([], [])
 
 
-def test_unresolved_target_id():
+def test_unresolved_element_target():
     s = make_session()
-    s["steps"][1]["action"] = {"type": "read", "target": {"id": "ghost", "role": "text", "text": "t"}}
+    s["steps"][1]["action"]["target"] = s["steps"][1]["target"]["id"] = "ghost"
     errors, _ = bundle([s])
-    assert errors and "ghost" in joined(errors)
+    assert errors == ["session c1/p1/A: steps[1].target.id 'ghost' is not an element of page A"]
 
 
-def two_page_docs():
-    pages = make_pages()
-    b = copy.deepcopy(pages["pages"]["A"])
-    b["page_hash"] = "sha256:bbbb"
-    b["edit"] = "edit-1"
-    pages["pages"]["B"] = b
-    base = make_session(sid="a", pid="p1", version="A")
-    fork = make_session(sid="b", pid="p1", version="B", page_hash="sha256:bbbb", edit="edit-1",
-                        first_exposure_step=1)
-    return pages, base, fork
+def test_scroll_target_must_be_a_section_not_an_element():
+    s = make_session()
+    s["steps"][0]["action"]["target"] = s["steps"][0]["target"]["id"] = "buy"
+    errors, _ = bundle([s])
+    assert errors == ["session c1/p1/A: steps[0].target.id 'buy' is not a section of page A"]
 
 
 def test_fork_prefix_matching_has_no_warning():
     pages, base, fork = two_page_docs()
-    errors, warnings = schema.check_bundle([base, fork], pages)
-    assert errors == []
-    assert warnings == []
+    assert fork["first_exposure_step"] == 1 and fork["steps"][0]["page_hash"] != base["steps"][0]["page_hash"]
+    assert schema.check_bundle([base, fork], pages) == ([], [])
+    assert schema.check_bundle([fork, base], pages) == ([], [])
 
 
 def test_fork_prefix_mismatch_is_warning_not_error():
     pages, base, fork = two_page_docs()
-    fork["steps"][0]["action"] = {"type": "read"}
+    fork["steps"][0]["state"]["intention"] = "something else"
     errors, warnings = schema.check_bundle([base, fork], pages)
     assert errors == []
-    assert warnings
+    assert warnings == ["session c1/p1/B: steps[:1] differ from baseline session c1/p1/A (fork at first exposure)"]
+
+
+def test_fork_check_ignores_steps_from_the_first_exposure_on():
+    pages, base, fork = two_page_docs()
+    fork["steps"][1]["state"]["intention"] = "the edit changed my mind"
+    assert schema.check_bundle([base, fork], pages) == ([], [])
+
+
+def test_never_exposed_session_is_compared_in_full():
+    pages, base, fork = two_page_docs()
+    for s in fork["steps"]:
+        s["exposed"] = False
+    fork["first_exposure_step"] = None
+    assert schema.check_bundle([base, fork], pages) == ([], [])
+    fork["steps"][1]["state"]["intention"] = "drifted"
+    errors, warnings = schema.check_bundle([base, fork], pages)
+    assert errors == [] and len(warnings) == 1 and "steps[:2]" in warnings[0]
+
+
+def test_malformed_record_is_reported_once_and_skips_the_cross_file_rules():
+    bad = make_session()
+    bad["page_version"] = ["A"]
+    bad["persona"] = {"persona_id": ["x"]}
+    errors, _ = bundle([bad, "junk"])
+    assert errors and all(e.startswith(("session c1/p1/A:", "session #2:")) for e in errors)
 
 
 # ---------------------------------------------------------------- pages rules
@@ -454,119 +388,6 @@ def test_validate_dir_missing_files_are_errors(tmp_path):
 
 # ---------------------------------------------------------------- records
 
-def recorder(**over):
-    kw = dict(session_id="r1", store="s", page_version="A", page_hash="sha256:aaaa", seed=3,
-              persona={"persona_id": "p1"})
-    kw.update(over)
-    return records.SessionRecorder(**kw)
-
-
-def add_two_steps(r):
-    r.step(section="hero", state=make_state(), action={"type": "scroll_to", "section": "features"})
-    r.step(section="features", state=make_state(), action={"type": "click", "id": "buy"})
-
-
-def test_recorder_step_indices_and_return():
-    r = recorder()
-    s0 = r.step(section="hero", state=make_state(), action={"type": "read"})
-    s1 = r.step(section="hero", state=make_state(), action={"type": "read"})
-    assert (s0["step"], s1["step"]) == (0, 1)
-
-
-def test_recorder_optional_step_keys_omitted():
-    r = recorder()
-    s = r.step(section="hero", state=make_state(), action={"type": "read"})
-    assert list(s) == ["step", "section", "state", "action"]
-
-
-def test_recorder_step_key_order_full():
-    r = recorder()
-    s = r.step(section="hero", state=make_state(), action={"type": "read"}, obs_hash="h",
-               usage={"prompt_tokens": 1, "cached_tokens": 0, "completion_tokens": 1},
-               latency_ms=5, url="/x")
-    assert list(s) == ["step", "obs_hash", "section", "state", "action", "usage", "latency_ms", "url"]
-
-
-def test_recorder_record_key_order_and_validity():
-    r = recorder(crowd_id="c", edit=None, model="m")
-    add_two_steps(r)
-    rec = r.finish("add_to_cart")
-    assert list(rec) == ["schema_version", "session_id", "crowd_id", "store", "page_version", "page_hash",
-                         "edit", "seed", "model", "persona", "first_exposure_step", "steps", "outcome"]
-    assert rec["outcome"] == {"type": "add_to_cart", "step": 1, "section": "features"}
-    assert rec["schema_version"] == schema.SCHEMA_VERSION
-    assert schema.check_session(rec) == []
-    json.dumps(rec)
-
-
-def test_mark_exposure_records_next_step_index():
-    r = recorder()
-    r.step(section="hero", state=make_state(), action={"type": "read"})
-    r.mark_exposure()
-    r.step(section="hero", state=make_state(), action={"type": "scroll_to", "section": "features"})
-    r.step(section="features", state=make_state(), action={"type": "click", "id": "buy"})
-    assert r.finish("add_to_cart")["first_exposure_step"] == 1
-
-
-def test_mark_exposure_only_first_call_counts():
-    r = recorder()
-    r.mark_exposure()
-    r.step(section="hero", state=make_state(), action={"type": "read"})
-    r.mark_exposure()
-    r.step(section="features", state=make_state(), action={"type": "click", "id": "buy"})
-    assert r.finish("add_to_cart")["first_exposure_step"] == 0
-
-
-def test_no_exposure_is_none():
-    r = recorder()
-    add_two_steps(r)
-    assert r.finish("add_to_cart").get("first_exposure_step") is None
-
-
-def test_finish_twice_raises():
-    r = recorder()
-    add_two_steps(r)
-    r.finish("add_to_cart")
-    with pytest.raises(ValueError):
-        r.finish("add_to_cart")
-
-
-def test_finish_without_steps_raises():
-    with pytest.raises(ValueError):
-        recorder().finish("leave")
-
-
-def test_finish_invalid_record_raises_with_problems():
-    r = recorder()
-    add_two_steps(r)
-    with pytest.raises(ValueError):
-        r.finish("leave")  # last action is click, not leave
-
-
-def test_finish_invalid_stage_raises():
-    r = recorder()
-    bad = make_state()
-    bad["stage"] = "nope"
-    r.step(section="hero", state=bad, action={"type": "read"})
-    with pytest.raises(ValueError):
-        r.finish("step_cap")
-
-
-def test_persona_dict_from_persona_and_dict():
-    from dataclasses import fields
-
-    from ecosim.profile import profile_sampler as personas
-
-    p = personas.sample(1, seed=1)[0]
-    d = records.persona_dict(p)
-    assert isinstance(d, dict)
-    assert list(d) == [f.name for f in fields(p)]
-    assert d["persona_id"] == p.persona_id
-    json.dumps(d)
-    d2 = records.persona_dict({"persona_id": "x", "age_band": "18-24"})
-    assert d2["persona_id"] == "x"
-    json.dumps(d2)
-
 
 def test_page_layout_default_height_and_key_order():
     sections = [
@@ -606,29 +427,14 @@ def test_pages_doc_shape():
     assert schema.check_pages(doc) == []
 
 
-def test_append_jsonl(tmp_path):
-    p = tmp_path / "sub.jsonl"
-    records.append_jsonl(p, [{"a": 1}])
-    records.append_jsonl(p, [{"b": 2}, {"c": 3}])
-    lines = p.read_text().splitlines()
-    assert [json.loads(x) for x in lines] == [{"a": 1}, {"b": 2}, {"c": 3}]
-    assert lines[0] == json.dumps({"a": 1})
+def test_pages_doc_version_is_the_viewers_own():
+    assert schema.SCHEMA_VERSION == "0.2-draft" != schema.SESSION_SCHEMA_VERSION
+    assert records.pages_doc(store="s", pages={})["schema_version"] == "0.2-draft"
 
 
-def test_recorder_output_validates_in_dir(tmp_path):
-    pg = records.page_layout(
-        page_hash="sha256:aaaa",
-        sections=[{"name": "hero", "y": 0, "height": 400, "elements": [make_elements()[0]]},
-                  {"name": "features", "y": 400, "height": 600, "elements": [make_elements()[1]]}],
-    )
-    r = recorder()
-    add_two_steps(r)
-    rec = r.finish("add_to_cart")
-    d = tmp_path / "out"
-    d.mkdir()
-    records.append_jsonl(d / "sessions.jsonl", [rec])
-    (d / "pages.json").write_text(json.dumps(records.pages_doc(store="s", pages={"A": pg})))
-    assert schema.validate_dir(d) == ([], [])
+def test_records_module_builds_pages_only():
+    # Session logs have one writer, the 2.4 logger. Nothing here may grow a second one.
+    assert not hasattr(records, "SessionRecorder") and not hasattr(records, "append_jsonl")
 
 
 # ---------------------------------------------------------------- CLI
@@ -655,7 +461,7 @@ def test_cli_validate_invalid(tmp_path):
 
 def test_cli_validate_warning_only_exits_zero(tmp_path):
     pages, base, fork = two_page_docs()
-    fork["steps"][0]["action"] = {"type": "read"}
+    fork["steps"][0]["state"]["intention"] = "something else"
     d = write_dir(tmp_path / "warn", [base, fork], pages)
     r = run_cli("validate", str(d))
     assert r.returncode == 0
@@ -703,7 +509,7 @@ def test_serve_replay_js(server):
 def test_serve_data_file(server):
     status, body = get(server, "/sessions.jsonl")
     assert status == 200
-    assert json.loads(body.decode().splitlines()[0])["session_id"] == "s1"
+    assert json.loads(body.decode().splitlines()[0])["session_id"] == "c1/p1/A"
 
 
 def test_serve_traversal_404(server):
@@ -715,17 +521,38 @@ def test_serve_traversal_404(server):
 # ---------------------------------------------------------------- shipped mock data
 
 def test_shipped_mock_data_clean():
-    errors, warnings = schema.validate_dir(MOCK)
-    assert errors == []
-    assert warnings == []
+    assert schema.validate_dir(MOCK) == ([], [])
+
+
+def test_shipped_mock_sessions_are_real_format_ab_pairs():
+    recs = schema.load_sessions(MOCK / "sessions.jsonl")
+    assert len(recs) == 120 and all(validate_record(r) == [] for r in recs)
+    by = {(r["persona"]["persona_id"], r["page_version"]): r for r in recs}
+    assert len(by) == 120 and {v for _, v in by} == {"A", "B"}
+    pages = json.loads((MOCK / "pages.json").read_text())["pages"]
+    for (pid, v), r in by.items():
+        assert {s["page_hash"] for s in r["steps"]} == {pages[v]["page_hash"]}
+        assert r["seed"] == by[(pid, "A")]["seed"]
+        if v == "B":
+            k = r["first_exposure_step"]
+            assert r["forked_from"] == {"session_id": by[(pid, "A")]["session_id"],
+                                        "step": len(r["steps"]) if k is None else k}
+        else:
+            assert r["forked_from"] is None and r["first_exposure_step"] is None
+    ends = {r["outcome"]["end"] for r in recs}
+    assert "leave" in ends and any(r["outcome"]["add_to_cart"] for r in recs)
+
+
+def test_mock_generator_reproduces_the_shipped_files(tmp_path):
+    r = subprocess.run([sys.executable, str(MOCK / "gen_mock_sessions.py"), "--out", str(tmp_path / "sessions.jsonl"),
+                        "--pages-out", str(tmp_path / "pages.json")], cwd=tmp_path, capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0, r.stderr
+    for name in ("sessions.jsonl", "pages.json"):
+        assert (tmp_path / name).read_text() == (MOCK / name).read_text(), name
 
 
 # ---------------------------------------------------------------- review fixes
-
-def test_unhashable_page_version_and_persona_id_do_not_crash():
-    errs, _ = bundle([make_session(page_version=["A"], persona={"persona_id": ["x"]})])
-    assert "page_version must be a string" in joined(errs)
-    assert "persona_id must be a string" in joined(errs)
 
 
 def test_unhashable_section_name_and_element_id_do_not_crash():
@@ -748,8 +575,6 @@ def test_non_finite_numbers_rejected(bad):
     pg = make_pages()
     pg["pages"]["A"]["height"] = bad
     assert "height" in joined(schema.check_pages(pg))
-    s = make_session(persona={"persona_id": "p1", "budget": bad})
-    assert "budget" in joined(schema.check_session(s))
 
 
 @pytest.mark.parametrize("w", [0, -5])
@@ -757,33 +582,6 @@ def test_viewport_must_be_positive(w):
     pg = make_pages()
     pg["viewport"]["width"] = w
     assert "viewport" in joined(schema.check_pages(pg))
-
-
-def test_append_jsonl_rejects_non_finite(tmp_path):
-    with pytest.raises(ValueError):
-        records.append_jsonl(tmp_path / "x.jsonl", [{"a": float("nan")}])
-
-
-def test_recorder_closed_after_finish():
-    r = recorder()
-    add_two_steps(r)
-    rec = r.finish("add_to_cart")
-    with pytest.raises(ValueError):
-        r.step(section="hero", state=make_state(), action={"type": "read"})
-    with pytest.raises(ValueError):
-        r.mark_exposure()
-    assert len(rec["steps"]) == 2
-
-
-def test_recorder_copies_inputs_and_output():
-    r = recorder()
-    st = make_state()
-    r.step(section="hero", state=st, action={"type": "leave"})
-    st["intention"] = "changed later"
-    rec = r.finish("leave")
-    assert rec["steps"][0]["state"]["intention"] == "look"
-    r.steps[0]["section"] = "mutated"
-    assert rec["steps"][0]["section"] == "hero"
 
 
 def test_page_layout_copies_sections():
@@ -797,21 +595,6 @@ def test_page_layout_copies_sections():
 def test_page_layout_malformed_sections_raise_value_error(secs):
     with pytest.raises(ValueError):
         records.page_layout(page_hash="h", sections=secs)
-
-
-def test_persona_dict_rejects_non_dict():
-    with pytest.raises(ValueError):
-        records.persona_dict(5)
-
-
-@pytest.mark.parametrize("t", ["leave", "read", "back"])
-def test_non_id_actions_type_check_optional_fields(t):
-    s = make_session()
-    s["steps"][0]["action"] = {"type": t, "id": ["x"]}
-    assert "action.id must be a string" in joined(schema.check_session(s))
-    s["steps"][0]["action"] = {"type": t, "section": 3, "text": 4}
-    out = joined(schema.check_session(s))
-    assert "action.section must be a string" in out and "action.text must be a string" in out
 
 
 @pytest.mark.parametrize("sc", ["http://evil/x.png", "C:/x.png", "..\\x.png", "a\\b.png", "/x.png",
@@ -860,14 +643,6 @@ def test_deeply_nested_json_is_reported_not_raised(tmp_path):
     (d / "sessions.jsonl").write_text("[" * 100000 + "]" * 100000 + "\n")
     errs, _ = schema.validate_dir(d)
     assert errs
-
-
-def test_fork_check_skipped_for_out_of_range_k():
-    pages, base, fork = two_page_docs()
-    fork["steps"][0]["action"] = {"type": "read"}
-    fork["first_exposure_step"] = 9
-    errors, warnings = schema.check_bundle([base, fork], pages)
-    assert errors and warnings == []
 
 
 def test_cli_serve_survives_validator_crash(monkeypatch, capsys):
@@ -962,20 +737,6 @@ def test_reader_accepts_an_object_with_to_dict_and_skips_flat_sections():
     assert "s-00000005" not in [s["name"] for s in pg["sections"]]
     with pytest.raises(ValueError):
         page_from_observation(object(), page_hash="sha256:x")
-
-
-def test_session_using_reader_ids_validates_against_the_adapted_page():
-    from ecosim.visualization.from_reader import page_from_observation
-    pg = page_from_observation(reader_obs(), page_hash="sha256:page-a")
-    pages = {"schema_version": schema.SCHEMA_VERSION, "store": "tamsin-hollow",
-             "viewport": {"width": 1280, "height": 800}, "pages": {"A": pg}}
-    rec = records.SessionRecorder(session_id="c/p1/A", store="tamsin-hollow", page_version="A",
-                                  page_hash="sha256:page-a", seed=1, persona={"persona_id": "p1"})
-    state = {"stage": "decide", "beliefs": [], "doubts": [], "intention": "Buy it."}
-    rec.step(section="s-00000003", state=state, action={"type": "select_option", "id": "e-00000003", "value": "12 x 16 in"})
-    rec.step(section="s-00000003", state=state, action={"type": "click", "id": "e-00000004"})
-    errors, warnings = schema.check_bundle([rec.finish("add_to_cart")], pages)
-    assert errors == [] and warnings == []
 
 
 def test_one_pixel_of_rounding_is_tolerated_but_two_is_not():

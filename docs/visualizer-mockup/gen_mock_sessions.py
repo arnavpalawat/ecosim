@@ -1,66 +1,14 @@
 #!/usr/bin/env python3
-"""Write mock shopper sessions as SessionLog JSONL for the crowd-viewer mockup.
+"""Write mock shopper sessions and the page layout for the crowd-viewer mockup.
 
-MOCK DATA. Every person, store fact and number here is invented. Nothing comes
-from a model run or from census tables.
+MOCK DATA. Every person, store fact and number here is invented. Nothing comes from a model run or from census
+tables.
 
-The output is meant to have the same shape the real logger (plan 2.4) would
-append, so the viewer reads mock and real logs the same way. The 2.4 schema is
-not frozen yet, so this is a DRAFT. Fields are marked:
-  [plan]      listed in docs/plan.md (2.2, 2.3, 2.4, 3.1, 3.2)
-  [proposed]  not in the plan yet; the viewer needs it, so it is proposed here
+sessions.jsonl is written by the real session logger (ecosim.simulation.episode_logger, docs/logs.md), fed with
+made-up observations, so mock and real logs have the same format by construction. pages.json is the viewer's own
+file (ecosim.visualization.records): the layout of the page each version's sessions run on.
 
-One JSON object per line:
-{
-  "schema_version": "0.2-draft",                  [plan] 2.4 schema version
-  "session_id": "crowd-demo-01/p014/B",            [proposed] unique key
-  "crowd_id": "crowd-demo-01",                     [proposed] groups one crowd run (3.1)
-  "store": "mock-store-demo",                      [plan] which mock store
-  "page_version": "A" | "B",                       [plan]
-  "page_hash": "sha256:...",                       [plan] baseline cache key (3.2)
-  "edit": null | "shipping-in-pricing",            [proposed] edit applied to make B
-  "seed": 1014,                                    [plan] same on A and B (3.1 pairing)
-  "model": "Qwen3-30B-A3B-Instruct-2507",          [proposed] crowd vs checker model (3.5)
-  "persona": {                                     [plan] 2.2 schema (not frozen)
-    "persona_id", "age_band", "income_band", "region", "shopping_frequency",
-    "price_sensitivity" 0-1, "patience" 0-1,
-    "big_five": {openness, conscientiousness, extraversion, agreeableness, neuroticism} 0-1,
-    "goal", "budget" (USD or null)
-  },
-  "first_exposure_step": int | null,               [proposed] 1.6/3.2: B steps before it are
-                                                   reused from A unchanged; null = never saw the edit
-  "steps": [{
-    "step": 0,
-    "obs_hash": "sha256:...",                      [plan]
-    "section": "pricing",                          [proposed] section in view. 3.3 needs it for
-                                                   "leave by section" and the 2.4 list lacks it
-    "state": {                                     [plan] 2.3 mental state
-      "stage": explore|evaluate|compare|decide|confirm,
-      "beliefs": [{object, attribute, judgement, evidence, confidence}],
-      "doubts": [str], "intention": str
-    },
-    "action": {"type": <1.4 vocabulary>, ...args,  [plan] click/scroll_to/search/select_option/
-               "target": {id, role, text}}         set_quantity/back/read/leave
-                                                   [proposed] "target": the element as the
-                                                   executor saw it, so a click is readable
-                                                   without the observation
-    "usage": {prompt_tokens, cached_tokens, completion_tokens},   [plan]
-    "latency_ms": int                              [plan]
-  }],
-  "outcome": {"type": add_to_cart|checkout|leave|step_cap, "step": int, "section": str}  [plan]
-}
-
-It also writes pages.json, the page layout the viewer draws people over. In the
-real pipeline this would come from the 1.3 reader (sections in visual order with
-sizes, visible elements with stable ids) and 1.6 (changed ids). [proposed]
-{
-  "schema_version": "0.2-draft", "store": ..., "viewport": {"width", "height"},
-  "pages": {"A": {"page_hash", "edit", "height", "changed_ids": [],
-                  "sections": [{"name", "y", "height",
-                                "elements": [{"id", "role", "text", "changed"}]}]},
-            "B": {...}}
-}
-page_hash matches the sessions' page_hash, and element ids match action ids.
+The mock store is a single page, so every step of a session is on that page. Real sessions cross pages.
 
 Usage: python3 gen_mock_sessions.py [--n 60] [--seed 7] [--out sessions.jsonl] [--pages-out pages.json]
 """
@@ -74,35 +22,29 @@ import hashlib
 import random
 import sys
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ecosim.visualization.records import SessionRecorder, append_jsonl, page_layout, pages_doc  # noqa: E402
-from ecosim.visualization.schema import SCHEMA_VERSION  # noqa: E402,F401
+from ecosim.config.action_config import Action  # noqa: E402
+from ecosim.simulation.episode_logger import SessionLog, append_jsonl, validate_record  # noqa: E402
+from ecosim.visualization.records import page_layout, pages_doc  # noqa: E402
 
 CROWD_ID = "crowd-demo-01"
 STORE = "mock-store-demo"
 MODEL = "Qwen3-30B-A3B-Instruct-2507"
-# Page versions = generations. Each one is an edit of the same store; the shoppers' rules never change.
-EDITS = {
-    "A": None,
-    "B": "shipping-in-pricing",               # shipping cost shown next to the price
-    "C": "pricing-first+shipping-in-pricing", # B, plus pricing moved up to right after the hero
-}
+ENTRY = "/index.html"
+STARTED_AT = "2026-12-22T18:00:00Z"  # fixed, so the files are the same on every run
+# The real log format has two page versions: A is the store as it is, B is A with one edit.
+EDITS = {"A": None, "B": "shipping-in-pricing"}  # B shows the shipping cost next to the price
 VERSIONS = list(EDITS)
 STEP_CAP = 20
 
 SECTIONS = ["hero", "features", "plans", "pricing", "reviews", "shipping", "faq", "footer"]
-ORDER = {"A": SECTIONS, "B": SECTIONS,
-         "C": ["hero", "pricing", "plans", "features", "reviews", "shipping", "faq", "footer"]}
 
 
-def first_exposure(version: str, section: str, i: int) -> bool:
-    """True at the step the shopper first sees what this version changed (plan 1.6)."""
-    if version == "B":
-        return section == "pricing"
-    if version == "C":
-        return True  # pricing now sits just under the hero, inside the first screen
-    return False
+def exposed(version: str, section: str) -> bool:
+    """True when what version B changed is in view (plan 1.6)."""
+    return version == "B" and section == "pricing"
 STAGES = ["explore", "evaluate", "compare", "decide", "confirm"]
 
 # Mock store facts (invented).
@@ -133,6 +75,10 @@ def h(*parts: object) -> str:
     return "sha256:" + hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:16]
 
 
+def page_hash(version: str) -> str:
+    return "pv-" + hashlib.sha256(f"{STORE}|{version}".encode()).hexdigest()[:16]
+
+
 def el_id(section: str) -> str:
     return "e-" + hashlib.sha256(section.encode()).hexdigest()[:6]
 
@@ -158,7 +104,7 @@ def sample_persona(i: int, rng: random.Random) -> dict:
 
 
 def belief(section: str, version_seen: str, persona: dict, rng: random.Random) -> dict | None:
-    conf = round(rng.uniform(0.55, 0.95), 2)
+    conf = rng.choice(["medium", "high", "high"])
     if section == "hero":
         return {"object": "House blend", "attribute": "taste", "judgement": "sounds smooth",
                 "evidence": "hero: 'smooth, chocolatey, low acid'", "confidence": conf}
@@ -190,14 +136,14 @@ def belief(section: str, version_seen: str, persona: dict, rng: random.Random) -
     return None
 
 
-def simulate(persona: dict, seed: int, version: str) -> dict:
-    """Run one mock session.
+def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], str]:
+    """Run one mock session: (the steps as keyword arguments for SessionLog.add_step, how it ended).
 
-    Before the shopper first sees the edited part, nothing here reads `version`
-    and the random stream is the same as on A, so the prefix equals A's exactly.
-    That matches plan 3.2 (fork at first exposure).
+    Before the shopper first sees the edited part, nothing here reads `version` and the random stream is the same
+    as on A, so the prefix equals A's exactly, apart from the page_hash. That matches plan 3.2 (fork at first
+    exposure).
     """
-    order = ORDER[version]
+    order = SECTIONS
     rng = random.Random(seed)
     ps, pat = persona["price_sensitivity"], persona["patience"]
     budget = persona["budget"]
@@ -208,15 +154,13 @@ def simulate(persona: dict, seed: int, version: str) -> dict:
     picked_option = False
     exposure: int | None = None
     seen_version = "A"
-    rec = SessionRecorder(session_id=f"{CROWD_ID}/{persona['persona_id']}/{version}", crowd_id=CROWD_ID,
-                          store=STORE, page_version=version, page_hash=h(STORE, version),
-                          edit=EDITS[version], seed=seed, model=MODEL, persona=persona)
+    steps: list[dict] = []
+    in_cart = False
 
     for i in range(STEP_CAP):
         section = order[cur]
-        if exposure is None and first_exposure(version, section, i):
+        if exposure is None and exposed(version, section):
             exposure = i
-            rec.mark_exposure()
             seen_version = "B"
             rng = random.Random(seed * 7919 + 1)  # the decisions diverge from here on
 
@@ -262,62 +206,84 @@ def simulate(persona: dict, seed: int, version: str) -> dict:
                 p_cart += 0.08
 
         r = rng.random()
-        role, text = ELEMENTS[section]
-        if r < p_leave:
-            action = {"type": "leave"}
+        text = ELEMENTS[section][1]
+        kind = None  # the store's purchase-intent kind for this action, if any (docs/logs.md)
+        if in_cart:
+            # The mock store has no cart or checkout page, so a shopper who has added to cart is done.
+            action = Action("leave")
+            intention = "Done here. It's in my cart."
+        elif r < p_leave:
+            action = Action("leave")
             intention = ("Leave. " + doubts[-1]) if doubts else "Leave. Not what I'm looking for."
         elif r < p_leave + p_cart:
             stage_i = 4
-            action = {"type": "click", "id": el_id(section),
-                      "target": {"id": el_id(section), "role": "button",
-                                 "text": "Add to cart" if section == "plans" else "Start subscription"}}
+            action, kind, in_cart = Action("click", el_id(section)), "add_to_cart", True
             intention = "Add the 12 oz bag to my cart."
         else:
             roll = rng.random()
             if section == "plans" and not picked_option and roll < 0.7:
-                action = {"type": "select_option", "id": el_id("plans/size"), "value": "12 oz",
-                          "target": {"id": el_id("plans/size"), "role": "select", "text": "Bag size"}}
+                action, kind = Action("select_option", el_id("plans/size"), value="12 oz"), "option"
                 picked_option = True
                 intention = "Pick the 12 oz bag to see what it costs."
             elif roll < 0.12 and cur > 1:
-                action = {"type": "back"}
+                action = Action("back")
                 cur -= 1
                 intention = f"Go back up to {order[cur]} to check something."
             elif roll < 0.22:
-                action = {"type": "read"}
+                action = Action("read")
                 intention = f"Read the {section} section more closely."
             elif roll < 0.28 and section in ("reviews", "faq", "features"):
-                action = {"type": "click", "id": el_id(section),
-                          "target": {"id": el_id(section), "role": role, "text": text}}
+                action = Action("click", el_id(section))
                 intention = f"Open '{text}'."
             elif roll < 0.31:
-                action = {"type": "search", "text": "decaf"}
+                action = Action("search", el_id("hero/search"), text="decaf")
                 intention = "See if they have decaf."
             else:
                 nxt = min(cur + 1, len(order) - 1)
                 if stage_i >= 3 and "plans" in seen and section not in CART_SECTIONS:
                     nxt = order.index("plans")
-                action = {"type": "scroll_to", "section": order[nxt]}
+                action = Action("scroll_to", order[nxt])
                 intention = f"Scroll to {order[nxt]}."
                 cur = nxt
 
-        rec.step(
-            obs_hash=h(version if exposure is not None else "A", section, i),
-            section=section,
+        steps.append(dict(
+            obs=observation(version, section, h(version if exposure is not None else "A", section, i)),
             state={"stage": STAGES[stage_i], "beliefs": copy.deepcopy(beliefs[-4:]),
                    "doubts": list(doubts), "intention": intention},
             action=action,
+            info=NS(purchase_intent=kind is not None, purchase_kind=kind, navigated=False, error=None),
+            page_hash=page_hash(version), exposed=exposed(version, section),
             usage={"prompt_tokens": 2350 + 140 * i + rng.randint(-60, 60),
                    "cached_tokens": 1820,
                    "completion_tokens": rng.randint(130, 270)},
-            latency_ms=rng.randint(520, 1450))
+            latency_ms=rng.randint(520, 1450)))
 
-        if action["type"] == "leave":
-            return rec.finish("leave")
-        if action["type"] == "click" and action["target"]["text"] in ("Add to cart", "Start subscription"):
-            return rec.finish("add_to_cart")
+        if action.type == "leave":
+            return steps, "leave"
 
-    return rec.finish("step_cap")
+    return steps, "step_cap"
+
+
+def record(persona: dict, seed: int, version: str, steps: list[dict], end: str, baseline: dict | None) -> dict:
+    """The finished session record, written through the real logger. On B, `baseline` is the same shopper's A
+    session: the steps before the first exposure are its steps (plan 3.2), so they are not counted in B's usage."""
+    fork = None
+    if baseline is not None:
+        k = next((i for i, s in enumerate(steps) if s["exposed"]), len(steps))
+        fork = {"session_id": baseline["session_id"], "step": k}
+    log = SessionLog.start(crowd_id=CROWD_ID, store=STORE, page_version=version, edit=EDITS[version],
+                           entry_path=ENTRY, seed=seed, model=MODEL, prompt_commit="mock", variant="full",
+                           persona=persona, forked_from=fork, started_at=STARTED_AT)
+    for s in steps:
+        log.add_step(**s)
+    own = steps[fork["step"]:] if fork else steps
+    tokens_in = sum(s["usage"]["prompt_tokens"] for s in own)
+    tokens_out = sum(s["usage"]["completion_tokens"] for s in own)
+    rec = log.finish(end, usd=round((tokens_in * 0.10 + tokens_out * 0.30) / 1e6, 6))
+    rec["wall_seconds"] = round(sum(s["latency_ms"] for s in own) / 1000, 3)  # not the generator's own run time
+    problems = validate_record(rec)
+    assert not problems, problems
+    return rec
 
 
 # Page layout as the reader would see it: (section, height_px, [(id key, role, text)]).
@@ -326,7 +292,8 @@ PAGE = [
     ("hero", 520, [("hero/h", "heading", "Small-batch coffee, delivered"),
                    ("hero/t1", "text", "Smooth, chocolatey, low acid."),
                    ("hero/t2", "text", "Roasted the week it ships."),
-                   ("hero", "button", ELEMENTS["hero"][1])]),
+                   ("hero", "button", ELEMENTS["hero"][1]),
+                   ("hero/search", "link", "Search the shop")]),
     ("features", 380, [("features/h", "heading", "Why people switch"),
                        ("features/t1", "text", "Direct trade with 6 farms"),
                        ("features/t2", "text", "Roasted to order"),
@@ -355,18 +322,30 @@ PAGE = [
 EDIT_ONLY = {"pricing/ship"}  # elements the B edit adds
 
 
+def elements_for(version: str, name: str) -> list[dict]:
+    els = next(e for n, _, e in PAGE if n == name)
+    return [{"id": el_id(k), "role": role, "text": text, "changed": k in EDIT_ONLY}
+            for k, role, text in els if version != "A" or k not in EDIT_ONLY]
+
+
 def page_for(version: str) -> dict:
     sections, y = [], 0
-    by_name = {name: (height, els) for name, height, els in PAGE}
-    for name in ORDER[version]:
-        height, els = by_name[name]
-        elements = [{"id": el_id(k), "role": role, "text": text, "changed": k in EDIT_ONLY}
-                    for k, role, text in els if version != "A" or k not in EDIT_ONLY]
-        sections.append({"name": name, "y": y, "height": height, "elements": elements})
+    for name, height, _ in PAGE:
+        sections.append({"name": name, "y": y, "height": height, "elements": elements_for(version, name)})
         y += height
-    return page_layout(page_hash=h(STORE, version), edit=EDITS[version], height=y,
+    return page_layout(page_hash=page_hash(version), edit=EDITS[version], height=y,
                        changed_ids=[el_id(k) for k in EDIT_ONLY] if version != "A" else [],
                        sections=sections)
+
+
+def observation(version: str, section: str, obs_hash: str):
+    """What the logger reads from an observation, for a shopper whose screen shows exactly `section`."""
+    pg = page_for(version)
+    here = next(s for s in pg["sections"] if s["name"] == section)
+    return NS(url=ENTRY, obs_hash=obs_hash, viewport=NS(scroll_y=here["y"], height=here["height"]),
+              sections=[NS(id=s["name"], heading=s["name"].capitalize(), tag="", y_top=s["y"],
+                           y_bottom=s["y"] + s["height"]) for s in pg["sections"]],
+              elements=[NS(id=e["id"], role=e["role"], name=e["text"]) for s in pg["sections"] for e in s["elements"]])
 
 
 def main() -> None:
@@ -385,16 +364,14 @@ def main() -> None:
     for i in range(1, args.n + 1):
         persona = sample_persona(i, rng)
         seed = args.seed * 1000 + i
-        a_rec = simulate(persona, seed, "A")
-        recs = [a_rec]
-        for v in VERSIONS[1:]:
-            rec = simulate(persona, seed, v)
-            # Check the 3.2 invariant: steps before first exposure equal A's.
-            expo = rec["first_exposure_step"]
-            k = expo if expo is not None else len(rec["steps"])
-            assert rec["steps"][:k] == a_rec["steps"][:k], (persona["persona_id"], v)
-            recs.append(rec)
-        append_jsonl(args.out, recs)
+        a_rec = record(persona, seed, "A", *simulate(persona, seed, "A"), None)
+        b_rec = record(persona, seed, "B", *simulate(persona, seed, "B"), a_rec)
+        # Check the 3.2 invariant: the steps before first exposure are A's, apart from the page_hash.
+        k = b_rec["forked_from"]["step"]
+        strip = lambda steps: [{f: v for f, v in s.items() if f != "page_hash"} for s in steps]  # noqa: E731
+        assert strip(b_rec["steps"][:k]) == strip(a_rec["steps"][:k]), persona["persona_id"]
+        for rec in (a_rec, b_rec):
+            append_jsonl(args.out, rec)
 
 
 if __name__ == "__main__":

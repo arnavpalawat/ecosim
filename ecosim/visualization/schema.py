@@ -1,7 +1,9 @@
-"""Viewer data contract (schema 0.2-draft) and its checks. Stdlib only.
+"""What the viewer reads, and its checks.
 
-A data folder holds sessions.jsonl and pages.json (plus image files that pages.json names by
-relative path). See docs/viz-handoff.md for where each field comes from.
+A data folder holds sessions.jsonl and pages.json (plus image files that pages.json names by relative path).
+sessions.jsonl is the real session log (docs/logs.md, written only by ecosim.simulation.episode_logger); a record
+is valid here exactly when the logger's own validate_record accepts it. pages.json is the viewer's own file: the
+layout of the page each version's sessions start on. See docs/viz-handoff.md.
 """
 
 from __future__ import annotations
@@ -10,29 +12,16 @@ import json
 import math
 from pathlib import Path
 
-SCHEMA_VERSION = "0.2-draft"
-STAGES = ("explore", "evaluate", "compare", "decide", "confirm")
-ACTION_TYPES = ("click", "scroll_to", "search", "select_option", "set_quantity", "back", "read", "leave")
-OUTCOME_TYPES = ("add_to_cart", "checkout", "leave", "step_cap")
-ROLES = ("heading", "text", "button", "select", "link", "rating", "image")
+from ecosim.simulation.episode_logger import SCHEMA_VERSION as SESSION_SCHEMA_VERSION
+from ecosim.simulation.episode_logger import validate_record
 
-TRAITS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")
-PERSONA_STR = ("age_band", "income_band", "region", "shopping_frequency")
-PERSONA_UNIT = ("price_sensitivity", "patience")
+SCHEMA_VERSION = "0.2-draft"  # of pages.json; session records carry SESSION_SCHEMA_VERSION
 EPS = 1e-6
 PX_TOL = 1.0  # page px: measured layouts round edges (1.3 reader: adjacent sections can share 1 px)
 
 
 def _num(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-
-
-def _int(x) -> bool:
-    return isinstance(x, int) and not isinstance(x, bool)
-
-
-def _unit(x) -> bool:
-    return _num(x) and 0 <= x <= 1
 
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
@@ -47,157 +36,9 @@ def _safe_screenshot(sc) -> bool:
     return sc.lower().endswith(IMAGE_EXTS)
 
 
-def _persona_problems(p) -> list[str]:
-    if not isinstance(p, dict):
-        return ["persona must be an object"]
-    out = []
-    if not isinstance(p.get("persona_id"), str):
-        out.append("persona.persona_id must be a string")
-    for k in PERSONA_STR:
-        if k in p and not isinstance(p[k], str):
-            out.append(f"persona.{k} must be a string")
-    for k in PERSONA_UNIT:
-        if k in p and not _unit(p[k]):
-            out.append(f"persona.{k} must be a number in 0..1")
-    if "big_five" in p:
-        b = p["big_five"]
-        if not isinstance(b, dict):
-            out.append("persona.big_five must be an object")
-        else:
-            for t in TRAITS:
-                if t in b and not _unit(b[t]):
-                    out.append(f"persona.big_five.{t} must be a number in 0..1")
-    if "goal" in p and not isinstance(p["goal"], str):
-        out.append("persona.goal must be a string")
-    if p.get("budget") is not None and not _num(p["budget"]):
-        out.append("persona.budget must be a number or null")
-    return out
-
-
-def _step_problems(i: int, s) -> list[str]:
-    w = f"steps[{i}]"
-    if not isinstance(s, dict):
-        return [f"{w} must be an object"]
-    out = []
-    if s.get("step") != i or not _int(s.get("step")):
-        out.append(f"{w}.step must equal its index {i}")
-    if not isinstance(s.get("section"), str):
-        out.append(f"{w}.section must be a string")
-    if "obs_hash" in s and not isinstance(s["obs_hash"], str):
-        out.append(f"{w}.obs_hash must be a string")
-    if "url" in s and not isinstance(s["url"], str):
-        out.append(f"{w}.url must be a string")
-    if "latency_ms" in s and not (_int(s["latency_ms"]) and s["latency_ms"] >= 0):
-        out.append(f"{w}.latency_ms must be an int >= 0")
-    if "usage" in s:
-        u = s["usage"]
-        if not isinstance(u, dict):
-            out.append(f"{w}.usage must be an object")
-        else:
-            for k in ("prompt_tokens", "cached_tokens", "completion_tokens"):
-                if not (_int(u.get(k)) and u[k] >= 0):
-                    out.append(f"{w}.usage.{k} must be an int >= 0")
-    # state
-    st = s.get("state")
-    if not isinstance(st, dict):
-        out.append(f"{w}.state must be an object")
-    else:
-        if st.get("stage") not in STAGES:
-            out.append(f"{w}.state.stage must be one of {'|'.join(STAGES)}")
-        if not isinstance(st.get("intention"), str):
-            out.append(f"{w}.state.intention must be a string")
-        d = st.get("doubts")
-        if not (isinstance(d, list) and all(isinstance(x, str) for x in d)):
-            out.append(f"{w}.state.doubts must be a list of strings")
-        bs = st.get("beliefs")
-        if not isinstance(bs, list):
-            out.append(f"{w}.state.beliefs must be a list")
-        else:
-            for j, b in enumerate(bs):
-                if not isinstance(b, dict):
-                    out.append(f"{w}.state.beliefs[{j}] must be an object")
-                    continue
-                for k in ("object", "attribute", "judgement", "evidence"):
-                    if not isinstance(b.get(k), str):
-                        out.append(f"{w}.state.beliefs[{j}].{k} must be a string")
-                if not _unit(b.get("confidence")):
-                    out.append(f"{w}.state.beliefs[{j}].confidence must be a number in 0..1")
-    # action
-    a = s.get("action")
-    if not isinstance(a, dict):
-        out.append(f"{w}.action must be an object")
-        return out
-    t = a.get("type")
-    if t not in ACTION_TYPES:
-        out.append(f"{w}.action.type must be one of {'|'.join(ACTION_TYPES)}")
-    if t in ("click", "select_option", "set_quantity") and not isinstance(a.get("id"), str):
-        out.append(f"{w}.action.id is required for {t}")
-    if t == "scroll_to" and not isinstance(a.get("section"), str):
-        out.append(f"{w}.action.section is required for scroll_to")
-    if t == "search" and not isinstance(a.get("text"), str):
-        out.append(f"{w}.action.text is required for search")
-    for k in ("id", "section", "text"):
-        if k in a and not isinstance(a[k], str):
-            out.append(f"{w}.action.{k} must be a string")
-    if t == "select_option" and "value" not in a:
-        out.append(f"{w}.action.value is required for select_option")
-    if t == "set_quantity" and not (_int(a.get("n")) and a["n"] >= 1):
-        out.append(f"{w}.action.n must be an int >= 1 for set_quantity")
-    if "target" in a:
-        g = a["target"]
-        if not isinstance(g, dict):
-            out.append(f"{w}.action.target must be an object")
-        else:
-            for k in ("id", "role", "text"):
-                if k in g and not isinstance(g[k], str):
-                    out.append(f"{w}.action.target.{k} must be a string")
-            if isinstance(g.get("id"), str) and isinstance(a.get("id"), str) and g["id"] != a["id"]:
-                out.append(f"{w}.action.target.id must equal action.id")
-    return out
-
-
-def check_session(rec: dict) -> list[str]:
-    """Problems with one session record; [] means valid."""
-    if not isinstance(rec, dict):
-        return ["record must be an object"]
-    out = []
-    if not isinstance(rec.get("schema_version"), str):
-        out.append("schema_version must be a string")
-    for k in ("session_id", "store", "page_version", "page_hash"):
-        if not isinstance(rec.get(k), str):
-            out.append(f"{k} must be a string")
-    if not _int(rec.get("seed")):
-        out.append("seed must be an int")
-    for k in ("crowd_id", "model", "edit"):
-        if rec.get(k) is not None and not isinstance(rec[k], str):
-            out.append(f"{k} must be a string or null")
-    out += _persona_problems(rec.get("persona"))
-    steps = rec.get("steps")
-    if not isinstance(steps, list) or not steps:
-        out.append("steps must be a non-empty array")
-        steps = []
-    for i, s in enumerate(steps):
-        out += _step_problems(i, s)
-    k = rec.get("first_exposure_step")
-    if k is not None and not (_int(k) and steps and 0 <= k < len(steps)):
-        out.append("first_exposure_step must be null or an int with 0 <= k < len(steps)")
-    o = rec.get("outcome")
-    if not isinstance(o, dict):
-        out.append("outcome must be an object")
-    else:
-        if o.get("type") not in OUTCOME_TYPES:
-            out.append(f"outcome.type must be one of {'|'.join(OUTCOME_TYPES)}")
-        if steps:
-            if o.get("step") != len(steps) - 1 or not _int(o.get("step")):
-                out.append(f"outcome.step must equal len(steps)-1 ({len(steps) - 1})")
-            last = steps[-1] if isinstance(steps[-1], dict) else {}
-            if o.get("section") != last.get("section"):
-                out.append("outcome.section must equal the last step's section")
-            if o.get("type") == "leave":
-                la = last.get("action")
-                if not (isinstance(la, dict) and la.get("type") == "leave"):
-                    out.append("outcome.type is leave but the last action is not leave")
-    return out
+def check_session(rec) -> list[str]:
+    """Problems with one session record; [] means valid. The rules are the logger's (docs/logs.md)."""
+    return validate_record(rec)
 
 
 def _page_problems(v: str, pg) -> list[str]:
@@ -332,8 +173,16 @@ def _page_index(pg: dict) -> tuple[set, set]:
     return secs, ids
 
 
+def _sans_page_hash(steps: list) -> list:
+    return [{k: v for k, v in s.items() if k != "page_hash"} if isinstance(s, dict) else s for s in steps]
+
+
 def check_bundle(sessions: list[dict], pages: dict) -> tuple[list[str], list[str]]:
-    """(errors, warnings) for sessions plus pages, including the cross-file rules."""
+    """(errors, warnings) for sessions plus pages, including the cross-file rules.
+
+    pages.json holds one page per version. A session may visit other pages too (each step names its page by
+    page_hash); those steps are counted in one warning, since the viewer has no layout to place them on.
+    """
     errors: list[str] = [f"pages: {p}" for p in check_pages(pages)]
     warnings: list[str] = []
     pgs = pages.get("pages") if isinstance(pages, dict) else None
@@ -341,59 +190,58 @@ def check_bundle(sessions: list[dict], pages: dict) -> tuple[list[str], list[str
     index = {v: _page_index(pg) for v, pg in pgs.items() if isinstance(pg, dict)}
     seen_ids: set = set()
     by_pair: dict = {}
+    off_steps = off_sessions = 0
     for n, rec in enumerate(sessions):
         sid = rec.get("session_id") if isinstance(rec, dict) else None
         tag = f"session {sid}" if isinstance(sid, str) else f"session #{n + 1}"
-        errors += [f"{tag}: {p}" for p in check_session(rec)]
+        problems = check_session(rec)
+        errors += [f"{tag}: {p}" for p in problems]
         if not isinstance(rec, dict):
             continue
         if isinstance(sid, str):
             if sid in seen_ids:
                 errors.append(f"{tag}: duplicate session_id")
             seen_ids.add(sid)
-        v = rec.get("page_version")
-        pid = (rec.get("persona") or {}).get("persona_id") if isinstance(rec.get("persona"), dict) else None
-        if isinstance(v, str) and isinstance(pid, str):
-            if (pid, v) in by_pair:
-                errors.append(f"{tag}: persona {pid} already has a session on page {v}")
-            else:
-                by_pair[(pid, v)] = rec
-        if not isinstance(v, str):
-            continue  # already reported by check_session
+        if problems:
+            continue  # the cross-file rules below assume a well-formed record
+        v = rec["page_version"]
+        if rec["persona"] is not None:
+            by_pair.setdefault((rec["crowd_id"], rec["persona"]["persona_id"], v), rec)
         if v not in pgs:
             errors.append(f"{tag}: page_version {v!r} is not in pages.json")
             continue
         if v not in index:
             continue  # the page itself is already reported as invalid
-        if rec.get("page_hash") != pgs[v].get("page_hash"):
-            errors.append(f"{tag}: page_hash does not match page {v}")
         secs, ids = index[v]
-        for i, s in enumerate(rec.get("steps") or []):
-            if not isinstance(s, dict):
-                continue
-            if isinstance(s.get("section"), str) and s["section"] not in secs:
+        here = [s for s in rec["steps"] if s["page_hash"] == pgs[v].get("page_hash")]
+        if not here:
+            errors.append(f"{tag}: no step is on page {v} of pages.json (page_hash {pgs[v].get('page_hash')!r})")
+            continue
+        if len(here) < len(rec["steps"]):
+            off_steps += len(rec["steps"]) - len(here)
+            off_sessions += 1
+        for s in here:
+            i = s["step"]
+            if s["section"] is not None and s["section"] not in secs:
                 errors.append(f"{tag}: steps[{i}].section {s['section']!r} is not a section of page {v}")
-            a = s.get("action")
-            if isinstance(a, dict):
-                for label, val in (("action.id", a.get("id")),
-                                   ("action.target.id", (a.get("target") or {}).get("id")
-                                    if isinstance(a.get("target"), dict) else None)):
-                    if isinstance(val, str) and val not in ids:
-                        errors.append(f"{tag}: steps[{i}].{label} {val!r} is not an element of page {v}")
-    # fork at first exposure (plan 3.2)
-    if pgs:
-        base = next((v for v, pg in sorted(pgs.items()) if isinstance(pg, dict) and pg.get("edit") is None),
-                    sorted(pgs)[0])
-        for (pid, v), rec in by_pair.items():
-            k = rec.get("first_exposure_step")
-            if v == base or not _int(k) or not isinstance(rec.get("steps"), list) or not 0 <= k < len(rec["steps"]):
-                continue
-            b = by_pair.get((pid, base))
-            if b is None:
-                continue
-            if rec["steps"][:k] != (b.get("steps") if isinstance(b.get("steps"), list) else [])[:k]:
-                warnings.append(f"session {rec.get('session_id')}: steps[:{k}] differ from baseline "
-                                f"session {b.get('session_id')} (fork at first exposure)")
+            t = s["target"]
+            if t is not None and t["id"] not in (secs if t["role"] == "section" else ids):
+                errors.append(f"{tag}: steps[{i}].target.id {t['id']!r} is not "
+                              f"{'a section' if t['role'] == 'section' else 'an element'} of page {v}")
+    if off_steps:
+        warnings.append(f"{off_steps} step(s) in {off_sessions} session(s) are on pages that are not in pages.json; "
+                        f"the page and replay views cannot place them")
+    # fork at first exposure (plan 3.2): the steps before it are the baseline's, apart from the page_hash
+    base = next((v for v, pg in sorted(pgs.items()) if isinstance(pg, dict) and pg.get("edit") is None), None)
+    for (crowd, pid, v), rec in by_pair.items():
+        k = rec["first_exposure_step"]
+        b = by_pair.get((crowd, pid, base))
+        if v == base or b is None:
+            continue
+        k = len(rec["steps"]) if k is None else k
+        if _sans_page_hash(rec["steps"][:k]) != _sans_page_hash(b["steps"][:k]):
+            warnings.append(f"session {rec['session_id']}: steps[:{k}] differ from baseline "
+                            f"session {b['session_id']} (fork at first exposure)")
     return errors, warnings
 
 
