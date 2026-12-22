@@ -40,7 +40,7 @@ def b_first(edit: str, i: int) -> bool:
 def record(persona, i, version, edit, first, crowd, seed, usd=0.0, end=None):
     st = [{"step": k, "action": {"type": "click", "target": f"e{k}"}, "page_hash": f"pv-{edit or 'base'}",
            "target": {"id": f"e{k}", "role": "link", "text": "price" if k == 0 else "x"}} for k in range(3)]
-    return {"schema_version": "1.0", "session_id": f"{crowd}/{persona}/{version}", "crowd_id": crowd, "store": "t",
+    return {"schema_version": "1.0", "model": "fake-model", "prompt_commit": "abc1234", "session_id": f"{crowd}/{persona}/{version}", "crowd_id": crowd, "store": "t",
             "page_version": version, "edit": edit, "seed": seed, "first_exposure_step": 1 if edit else None,
             "persona": {"persona_id": persona, "price_sensitivity": (i % 10) / 10, "income_band": "50-75k"},
             "steps": st, "usage": {"calls": 3, "usd": usd, "prompt_tokens": 1, "cached_tokens": 0,
@@ -134,9 +134,14 @@ def test_plan_arithmetic_at_the_caps():
     assert by["edit:rename-classes"].sessions == 300 and by["edit:remove-add-to-cart"].sessions == 100
     assert plan.total_calls == pytest.approx(25875)
     assert plan.total_planning == pytest.approx(7.7625)
+    assert plan.total_gpu == pytest.approx(25875 * 0.00027) and plan.worst == max(
+        plan.total_planning, plan.total_meter, plan.total_gpu)
+    assert "GPU" in plan.render()
     assert plan.fits and "FITS" in plan.render()
     assert not test2.plan_test2(test2.Test2Config(), remaining=7.0).fits
     assert plan.sensitivity["sensitivity: no reuse, every edit from scratch (reuse factor 1.0)"][1] is False
+    smoke = [v for k, v in plan.sensitivity.items() if "10 calls in flight" in k][0]
+    assert smoke[0] == pytest.approx(25875 * 0.00064) and smoke[1] is False
     assert test2.plan_test2(test2.Test2Config(steps_per_session=30)).total_planning == pytest.approx(7.7625 * 2)
 
 
@@ -149,9 +154,23 @@ def test_fallback_is_a_suggestion_in_the_registered_order():
     assert "ask the human" in test2.fallback_suggestion(c, steps=15, usd_per_session_step=0.0003, remaining=0.5)
 
 
-def test_goal_list_is_valid_for_500_personas():
-    ps = test2.sample(500, test2.PERSONA_SEED, test2.GOALS)
-    assert len(ps) == 500 and {p.goal for p in ps} == {g["goal"] for g in test2.GOALS}
+def test_goal_list_is_a_data_file_valid_for_500_personas():
+    goals = test2.load_goals()
+    assert 8 <= len(goals) <= 12 and all(g["goal"].startswith(("I", "A ")) for g in goals)
+    ps = test2.sample(500, test2.PERSONA_SEED, goals)
+    assert len(ps) == 500 and {p.goal for p in ps} == {g["goal"] for g in goals}
+    assert (Path(__file__).resolve().parents[2] / "stores" / test2.STORE_SLUG / "goals.json").exists()
+
+
+def test_load_goals_rejects_a_malformed_file(tmp_path):
+    from ecosim.world import store as S
+    fake = SimpleNamespace(root=tmp_path)
+    (tmp_path / "goals.json").write_text('[{"goal": "x", "price_hint": -3}, {"nope": 1}]')
+    with pytest.raises(S.FactsError, match="price_hint"):
+        S.load_goals(fake)
+    (tmp_path / "goals.json").write_text("[]")
+    with pytest.raises(S.FactsError, match="non-empty"):
+        S.load_goals(fake)
 
 
 # ------------------------------------------------------------------------------------------------- the run

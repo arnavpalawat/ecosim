@@ -55,24 +55,23 @@ BASELINE_CROWD = "test2-baseline"
 DETERMINISM_CROWD = "test2-determinism"
 NULL_CROWD = "test2-null"
 
-MECHANICAL = "remove-add-to-cart"
-DEFECTS = ("hide-price", "vague-cta", "pricing-below-fold")
-NEUTRAL = ("paraphrase-copy", "reorder-footer", "rename-classes")
+_ROLES = scorer.edit_roles(STORE_SLUG)          # the frozen edit manifest (4.1), not a hand-typed list
+MECHANICAL = _ROLES["mechanical"]
+DEFECTS = _ROLES["defects"]
+NEUTRAL = _ROLES["invariance"]
 
 PLANNING_USD_PER_STEP = 0.0003   # A2
+GPU_USD_PER_STEP = 0.00027       # 2.1: GPU time per step at 16 calls in flight ($0.00020 at 48); $0.00064 at 10 (2.5)
+SMOKE_GPU_USD_PER_STEP = 0.00064 # 2.5 smoke: what GPU time cost when only 10 calls were in flight (below the floor)
 REUSE_FACTOR = 0.5               # 3.2: an edited re-run costs about half of a from-scratch B run
 DEFAULT_STEPS = 15
 METER_STEP = {"prompt_tokens": 4000, "cached_tokens": 2400, "completion_tokens": 300}   # spend.py's typical step
 
-# Frozen with the persona seed before the run. The store sells wall art prints, pillows, a throw, a rug and a mug.
-GOALS = (
-    {"goal": "find a print to hang above my sofa", "price_hint": 50},
-    {"goal": "pick out a cosy throw blanket for the living room", "price_hint": 90},
-    {"goal": "buy a pair of throw pillows for my couch", "price_hint": 50},
-    {"goal": "see whether there is a rug I can afford for my hallway", "price_hint": 100},
-    {"goal": "find a mug to give as a small gift", "price_hint": 20},
-    {"goal": "browse the store and see if anything catches my eye"},
-)
+# The frozen goal list is stores/tamsin-hollow/goals.json (a data file, frozen by its commit before the run).
+def load_goals() -> list:
+    from ecosim.world.store import load_goals as _lg, load_store
+    return _lg(load_store(STORE_SLUG))
+
 
 GROUPS = ("baseline", "4a", "4b", "4c", "report")
 
@@ -129,6 +128,7 @@ class StageCost:
     calls: float
     usd_planning: float
     usd_meter: float
+    usd_gpu: float = 0.0
 
 
 @dataclass
@@ -139,6 +139,7 @@ class Plan:
     usd_per_step: float
     meter_step_usd: float
     remaining: float
+    gpu_usd_per_step: float = GPU_USD_PER_STEP
     sensitivity: dict = field(default_factory=dict)
 
     @property
@@ -154,8 +155,16 @@ class Plan:
         return sum(s.usd_meter for s in self.stages)
 
     @property
+    def total_gpu(self) -> float:
+        return sum(s.usd_gpu for s in self.stages)
+
+    @property
+    def worst(self) -> float:
+        return max(self.total_planning, self.total_meter, self.total_gpu)
+
+    @property
     def fits(self) -> bool:
-        return self.total_planning <= self.remaining + 1e-9 and self.total_meter <= self.remaining + 1e-9
+        return self.worst <= self.remaining + 1e-9
 
     def render(self) -> str:
         c = self.cfg
@@ -163,17 +172,19 @@ class Plan:
              f"Assumptions: {self.steps_per_session:g} steps per session (replace with the measured figure; the 2.5 smoke "
              f"run measured 20, all at the step cap), 1 call per step, ${self.usd_per_step:g} per step (A2 planning "
              f"figure) and ${self.meter_step_usd:.6f} per step at the meter's own prices ({METER_STEP['prompt_tokens']} "
-             f"prompt tokens, {METER_STEP['cached_tokens']} cached, {METER_STEP['completion_tokens']} completion). "
+             f"prompt tokens, {METER_STEP['cached_tokens']} cached, {METER_STEP['completion_tokens']} completion) and "
+             f"${self.gpu_usd_per_step:g} per step of GPU time at 16 or more calls in flight (2.1: $0.00027 at 16, "
+             f"$0.00020 at 48; the real bill, which the budget meter is being changed to charge). "
              f"An edited re-run costs {c.reuse_factor:g} of a from-scratch session (3.2). Worst case = every pair "
              "count at its cap.", "",
-             f"{'stage':<26}{'worst pairs':>12}{'step-equiv':>12}{'calls':>10}{'$ @planning':>13}{'$ @meter':>10}"]
+             f"{'stage':<26}{'worst pairs':>12}{'step-equiv':>12}{'calls':>10}{'$ @plan':>9}{'$ @tokens':>10}{'$ @GPU':>8}"]
         for s in self.stages:
-            L.append(f"{s.stage:<26}{s.sessions:>12}{s.steps:>12.0f}{s.calls:>10.0f}{s.usd_planning:>13.3f}"
-                     f"{s.usd_meter:>10.3f}")
+            L.append(f"{s.stage:<26}{s.sessions:>12}{s.steps:>12.0f}{s.calls:>10.0f}{s.usd_planning:>9.3f}"
+                     f"{s.usd_meter:>10.3f}{s.usd_gpu:>8.3f}")
         L.append(f"{'TOTAL':<26}{'':>12}{sum(s.steps for s in self.stages):>12.0f}{self.total_calls:>10.0f}"
-                 f"{self.total_planning:>13.3f}{self.total_meter:>10.3f}")
+                 f"{self.total_planning:>9.3f}{self.total_meter:>10.3f}{self.total_gpu:>8.3f}")
         L += ["", f"Allocation {c.allocation!r}: ${self.remaining:.2f} available. Worst case "
-                  f"${max(self.total_planning, self.total_meter):.2f}: "
+                  f"${self.worst:.2f}: "
                   + ("FITS." if self.fits else "DOES NOT FIT: a pre-registered section 0 fallback needs an amendment.")]
         for name, (usd, fits) in self.sensitivity.items():
             L.append(f"  {name}: ${usd:.2f} ({'fits' if fits else 'does not fit'})")
@@ -196,13 +207,13 @@ def _stage_list(cfg: Test2Config) -> list[tuple[str, str, int, bool]]:
 
 
 def _costs(cfg: Test2Config, steps: float, usd_step: float, meter_step: float, *, reuse: Optional[float] = None,
-           overrides: Optional[dict] = None) -> list[StageCost]:
+           overrides: Optional[dict] = None, gpu_step: float = GPU_USD_PER_STEP) -> list[StageCost]:
     reuse = cfg.reuse_factor if reuse is None else reuse
     rows = []
     for stage, group, n, scratch in _stage_list(cfg):
         n = (overrides or {}).get(stage, n)
         eq = n * steps * (1.0 if scratch else reuse)
-        rows.append(StageCost(stage, group, n, scratch, eq, eq, eq * usd_step, eq * meter_step))
+        rows.append(StageCost(stage, group, n, scratch, eq, eq, eq * usd_step, eq * meter_step, eq * gpu_step))
     return rows
 
 
@@ -215,9 +226,13 @@ def plan_test2(cfg: Test2Config, *, remaining: Optional[float] = None, prices: O
     for label, kw in (("sensitivity: 20 steps per session (the 2.5 smoke measurement)",
                        dict(steps=20.0, reuse=None)),
                       ("sensitivity: no reuse, every edit from scratch (reuse factor 1.0)",
-                       dict(steps=float(cfg.steps_per_session), reuse=1.0))):
-        rows = _costs(cfg, kw["steps"], cfg.usd_per_step, ms, reuse=kw["reuse"])
-        usd = max(sum(r.usd_planning for r in rows), sum(r.usd_meter for r in rows))
+                       dict(steps=float(cfg.steps_per_session), reuse=1.0)),
+                      ("sensitivity: GPU time at 10 calls in flight ($0.00064 per step, the 2.5 smoke figure; "
+                       "what a run below the 16-in-flight floor would cost)",
+                       dict(steps=float(cfg.steps_per_session), reuse=None, gpu=SMOKE_GPU_USD_PER_STEP))):
+        rows = _costs(cfg, kw["steps"], cfg.usd_per_step, ms, reuse=kw["reuse"],
+                      gpu_step=kw.get("gpu", GPU_USD_PER_STEP))
+        usd = max(sum(r.usd_planning for r in rows), sum(r.usd_meter for r in rows), sum(r.usd_gpu for r in rows))
         plan.sensitivity[label] = (usd, usd <= remaining + 1e-9)
     return plan
 
@@ -333,7 +348,7 @@ class _Run:
         self.cfg, self.backend, self.remaining_fn, self.log = cfg, backend, remaining_fn, log
         self.dir = Path(cfg.out_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.personas = sample(cfg.n_baseline, PERSONA_SEED, GOALS)
+        self.personas = sample(cfg.n_baseline, PERSONA_SEED, load_goals())
         self.baseline_path = self.dir / "baseline.jsonl"
         from ecosim.simulation import episode_logger
         self._read = episode_logger.read_jsonl
@@ -426,8 +441,8 @@ class _Run:
         nul = self.records("null-symmetry")
         recs = base + det + nul
         sel = self.baseline_selector()
-        aa = scorer.aa_null_symmetry(recs, sel, {"crowd_id": NULL_CROWD})
-        dt = scorer.determinism_rate(recs, sel, {"crowd_id": DETERMINISM_CROWD})
+        aa = scorer.aa_null_symmetry(recs, sel, {"crowd_id": NULL_CROWD, "page_version": "A"}, n_boot=self.cfg.n_boot)
+        dt = scorer.determinism_rate(recs, sel, {"crowd_id": DETERMINISM_CROWD, "page_version": "A"})
         return {"passed": bool(aa.passed), "verdict": aa.verdict, "p_value": aa.p_value, "n": aa.n,
                 "n01": aa.n01, "n10": aa.n10, "determinism": dt.verdict, "determinism_sequence_rate": dt.sequence_rate,
                 "determinism_outcome_rate": dt.outcome_rate}
@@ -482,27 +497,14 @@ class _Run:
 
     # -- the report --------------------------------------------------------------------------------------
     def scoring_report(self, complete_edits: list[str], done: dict) -> scorer.Report:
+        """Scores only what finished. A finished edit's required pairs and underpowered flag come from its pilot."""
         recs = self.all_records(["determinism", "null-symmetry"] + [f"edit:{e}" for e in complete_edits])
-        sel = self.baseline_selector()
-        have = set(complete_edits)
-        aa_b = {"crowd_id": NULL_CROWD} if "null-symmetry" in done else None
-        det_b = {"crowd_id": DETERMINISM_CROWD} if "determinism" in done else None
-        rep = scorer.score(recs, mechanical=MECHANICAL, defects=DEFECTS, invariance=NEUTRAL, aa_b=aa_b,
-                           determinism_b=det_b, baseline=sel, n_boot=self.cfg.n_boot)
-        if all(e in have for e in NEUTRAL):
-            req = {e: done[f"edit:{e}"].get("target") for e in NEUTRAL}
-            rep.results["invariance"] = scorer.invariance_family(recs, list(NEUTRAL), sel, required_n=req,
-                                                                 n_boot=self.cfg.n_boot)
-        for e in DEFECTS + NEUTRAL:
-            d = done.get(f"edit:{e}") or {}
-            if e in have and d.get("sample_size"):
-                rep.sample_sizes[e] = scorer.SampleSize(**d["sample_size"])
-        # criteria not run when the stage is incomplete: remove results that came from a partial family
-        if not all(e in have for e in DEFECTS):
-            rep.results.pop("defects", None)
-        if MECHANICAL not in have:
-            rep.results.pop("mechanical", None)
-        rep.results["go"] = scorer.go_no_go(rep.results)
+        ssz = {e: scorer.SampleSize(**done[f"edit:{e}"]["sample_size"]) for e in complete_edits
+               if (done.get(f"edit:{e}") or {}).get("sample_size")}
+        rep = scorer.score(recs, baseline_crowd=BASELINE_CROWD,
+                           aa_crowd=NULL_CROWD if "null-symmetry" in done else None,
+                           determinism_crowd=DETERMINISM_CROWD if "determinism" in done else None,
+                           sample_sizes=ssz, roles=_ROLES, n_boot=self.cfg.n_boot)
         return rep
 
     def provenance(self, stages_seen: list[str]) -> dict:
@@ -519,7 +521,7 @@ class _Run:
                 seen.setdefault(key, set()).update(s["page_hash"] for s in r["steps"] if s.get("page_hash"))
         return {"commit": _git("rev-parse", "HEAD"), "dirty": bool(_git("status", "--porcelain")),
                 "model": self.cfg.model, "prompt_commit": self.cfg.prompt_commit, "store": STORE_SLUG,
-                "persona_seed": PERSONA_SEED, "goals": list(GOALS),
+                "persona_seed": PERSONA_SEED, "goals": load_goals(),
                 "manifest_baseline_page_hashes": manifest.get("baseline_page_hashes"),
                 "manifest_edit_page_hashes": {e["name"]: {"edit_sha256": e.get("edit_sha256"),
                                                           "page_hashes": e.get("page_hashes")}
@@ -543,6 +545,10 @@ def _status_block(run: _Run, results: list[StageResult], status: str, message: s
     L += ["", "### Provenance", "",
           f"- Commit `{prov['commit']}`{' (working tree dirty)' if prov['dirty'] else ''}; model `{prov['model']}`; "
           f"prompt commit `{prov['prompt_commit']}`; store `{prov['store']}`; persona seed {prov['persona_seed']}.",
+          f"- Model and prompt commit in the session records: {', '.join(prov.get('records_models') or ['n/a'])} / "
+          f"{', '.join(prov.get('records_prompt_commits') or ['n/a'])}"
+          + ("" if prov.get('records_match_config', True) else " (DIFFERS from the configured model or prompt commit)")
+          + ".",
           f"- Page hashes seen: " + "; ".join(f"{k}: {len(v)}" for k, v in prov["page_hashes_seen"].items())
           + " (all listed in report.json).", ""]
     return "\n".join(L) + "\n"
@@ -553,15 +559,19 @@ def write_report(run: _Run, results: list[StageResult], status: str, message: st
     done = {k: v for k, v in done.items() if v}
     complete_edits = [e for e in (MECHANICAL,) + DEFECTS + NEUTRAL if f"edit:{e}" in done]
     stages_seen = [s for s in done if s != "baseline"]
+    cfg_model, cfg_pc = run.cfg.model, run.cfg.prompt_commit
     rep = run.scoring_report(complete_edits, done) if "baseline" in done else None
     prov = run.provenance(stages_seen)
+    if rep is not None:
+        prov["records_models"], prov["records_prompt_commits"] = rep.models, rep.prompt_commits
+        prov["records_match_config"] = (rep.models in ([], [cfg_model]) and rep.prompt_commits in ([], [cfg_pc]))
     status_md = _status_block(run, results, status, message, done, prov)
     if rep is None:
         md = (f"# Test 2 results\n\n**{scorer.MOCK_LABEL}**\n\nRun under commit `{prov['commit']}`, model "
               f"`{prov['model']}`.\n\nNo baseline crowd has finished, so there is nothing to score.\n\n" + status_md
               + f"---\n{scorer.MOCK_LABEL}.\n")
     else:
-        md = scorer.render_markdown(rep, commit=prov["commit"], model=prov["model"])
+        md = scorer.render_markdown(rep, commit=prov["commit"])
         head, sep, tail = md.partition("\n## ")
         md = head + "\n" + status_md + (sep + tail if sep else "")
     payload = {"status": status, "message": message, "label": scorer.MOCK_LABEL, "provenance": prov,
