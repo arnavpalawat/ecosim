@@ -329,6 +329,29 @@ no model output) and on the scorer's written rules (`docs/scoring.md`).
   (`docs/scoring.md`).
 
 
+### A5 (2026-12-22): Test 1 sample, per-model cost and data handling. Before any model run.
+
+Based on building the real Test 1 sample and fitting the baselines on the **tuning users only** (no model output; no
+test-user predictions).
+
+- **`back` joins the rare set.** The sample is at most 20 random steps per test user, plus **every** test-user step
+  whose true type is `leave`, `click_purchase` or `back`. Reason: under A4's sample, `back` had 5 true steps but
+  carried one sixth of the primary metric. The merge rule (types with fewer than 20 true steps in the **scored
+  sample** merge into `other`) is unchanged. The exact counts and the sample's hash are recorded here before the run.
+- **Cost per step, for rule 4** ("cheapest eligible"): measured **per model on its own Test 1 run**, as GPU dollars
+  per second × the run's wall-clock seconds ÷ steps, with at least 16 calls in flight. The meter's token prices are
+  the same for every model, so they can't rank models. If a run averaged fewer than 16 in flight, rule 4 isn't
+  applied, and that's reported.
+- **Like for like:** Qwen3-8B is a hybrid model that reasons by default. It runs with thinking **off**, like the 30B
+  Instruct model. That's verified on the live server during prompt development, before the freeze.
+- **Per-step Test 1 result files are derived OPeRA data.** They stay local and aren't committed. Only aggregate
+  reports (counts and rates, no user or session ids) are committed.
+- **For context, not a test:** on the 10 tuning users, the baselines' macro recall is 20–23% (chance), while
+  "always scroll" reaches 82% plain accuracy. This is why macro recall, not accuracy, is the primary metric.
+- **Projected cost:** about $4.1–4.4 for the three runs at an 8,000-token page cap, with nothing cached, inside the $5
+  allocation.
+
+
 Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
 - before 5.4's test run, add the frozen prompt and settings commit hash.
