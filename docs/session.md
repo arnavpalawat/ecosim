@@ -76,7 +76,11 @@ steps already in the log and `forked_from` set. `None` starts a fresh session at
 The page is always closed, on every path.
 
 **Command line:** `ecosim_simulate.py` at the repo root: `--store`, `--edit FILE` (optional), `--n`, `--seed`,
-`--out results/<name>.jsonl`, `--allocation`, `--concurrency`. It reads the endpoint from the environment
+`--out results/<name>.jsonl`, `--allocation`, `--concurrency`, `--resume`, `--allow-dirty`, `--gpu-usd-per-second`. It is
+a **smoke-test tool, not a pre-registered run** (it says so on start): seeds are the crowd runner's `pair_seed`,
+changed ids come from `compute_changed_ids`, it refuses to append to an existing `--out` unless `--resume` is given
+(finished sessions are then skipped, after the same settings check as `run_crowd`), it charges GPU time, and it checks
+`prompt_commit`. It reads the endpoint from the environment
 (`ECOSIM_LLM_BASE_URL`, `ECOSIM_LLM_MODEL`, `ECOSIM_LLM_API_KEY`), prints cost and outcome counts, and never prints
 the key.
 
@@ -184,6 +188,22 @@ is handed to `run_session(resume_from=...)`, so there is one replay pass and no 
    page is rebuilt cleanly with `fork.resume` for the first k actions.
 
 A baseline session that ended in `error` is not forked; its id is in `CompareSummary.baseline_errors`.
+
+**Which shoppers a pilot takes.** `n_pairs=n` takes the first n baseline personas in their **sampled order**
+(`persona_ids` in the identity file, written by `record_baseline`; persona-id order for an older file), the same
+subset in the same order for every edit. The baseline file itself is written in completion order, so its first n
+records would be the n fastest finishers (early leavers over-represented).
+
+**Replay checks.** "Never exposed" is verified at the end of the replay too: B's final page must be the checkout page
+iff the baseline ended at checkout, and the last action must navigate iff it did in the baseline; otherwise the
+shopper is forked at the last step as `diverged`. A baseline step that itself logged an error is not replayed: the
+prefix stops before it and the shopper is forked there (`baseline_error_steps`). If anything raises between `find_fork`
+and `run_session`, the replay page is closed.
+
+**Same runner guarantees as 3.1.** `compare_edit` holds the GPU clock, has the circuit breaker (`stopped="failures"`,
+`failed_by_version`), prices dropped sessions into `usd_spent` (`dropped_usd`), runs model calls on the dedicated pool,
+refuses to resume over B records made under other settings (`ResumeMismatch`), and takes `allow_dirty`,
+`gpu_usd_per_second`, `max_failed`. `record_baseline` goes through `run_crowd`, so it has them too.
 
 **Summary** (`CompareSummary`): `never_exposed`, `exposed`, `diverged`, `changed_unflagged`, `calls_made`,
 `calls_full_rerun` (the baseline sessions' own calls, a proxy for a from-scratch B run), `calls_saved`, `usd_spent`.

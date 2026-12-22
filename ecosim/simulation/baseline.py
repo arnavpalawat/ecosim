@@ -23,7 +23,20 @@ If the baseline's action at that step is not legal on B's page, the step is coun
 or renamed what the shopper used); otherwise ``exposed``. Either way the shopper is forked there: the replay page,
 already standing at step k, is handed to ``run_session(resume_from=...)`` with the first k baseline steps copied.
 If an action fails while being replayed (the page refused it after it started), the page is rebuilt with
-``fork.resume`` for the clean prefix, and the failing step is the fork point.
+``fork.resume`` for the clean prefix, and the failing step is the fork point. A baseline step that itself logged an
+error (``info.error``) is never replayed: the prefix stops before it and the shopper is forked there
+(``baseline_error_steps``), not counted as a divergence caused by the edit.
+
+"Never exposed" is verified at the END too: after the last action is replayed, B's final page must agree with the
+baseline's (the checkout page iff the baseline ended at checkout, and the last action navigated iff it did in the
+baseline). If not, the shopper is forked at the last step (``diverged``), not relabelled.
+
+``compare_edit(n_pairs=n)`` takes the first n baseline personas in their SAMPLED order (the ``persona_ids`` list in
+the identity file; persona-id order for an older file), never file order: the file is written in completion order,
+so its first n records are the n fastest finishers, which over-represents early leavers.
+
+Budget, failures, resume and run checks are those of ``orchestrator.run_crowd`` (GPU clock, circuit breaker,
+dedicated model-call pool, ``ResumeMismatch``, model / prompt_commit checks).
 """
 
 from __future__ import annotations
@@ -34,6 +47,7 @@ import hashlib
 import json
 import time
 from collections import deque
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -41,7 +55,7 @@ from urllib.parse import urlsplit
 from ecosim.cognition.mental_state import MentalState
 from ecosim.cognition.prompts import HistoryItem
 from ecosim.config.action_config import LEAVE, Action, IllegalAction, StaleObservation, validate
-from ecosim.infrastructure.spend import BudgetExceeded
+from ecosim.infrastructure.spend import BudgetExceeded, Prices
 from ecosim.profile.profile_sampler import Persona
 from ecosim.simulation import orchestrator as _orch
 from ecosim.world import variants as _variants
@@ -108,18 +122,23 @@ async def record_baseline(store, personas, *, llm, crowd_id: str, out_path, mode
     Re-running with the same arguments resumes (``run_crowd`` skips finished sessions). Re-running with a different
     identity on the same file raises ``BaselineMismatch``. Returns the ``CrowdResult``.
     """
+    _orch.check_run_args(llm, model, prompt_commit, crowd_kwargs.get("allow_dirty", False))
     ident = identity(store, model=model, prompt_commit=prompt_commit, seed=seed, variant=variant,
                      session_kwargs=session_kwargs)
+    persona_ids = [p.persona_id for p in personas]
     mp = meta_path(out_path)
     if mp.exists():
         old = json.loads(mp.read_text())
         _check(ident, old, f"baseline {out_path}")
         if old.get("crowd_id") != crowd_id:
             raise BaselineMismatch(f"baseline {out_path} is crowd {old.get('crowd_id')!r}, asked for {crowd_id!r}")
+        if old.get("persona_ids") is not None and old["persona_ids"] != persona_ids:
+            raise BaselineMismatch(f"baseline {out_path} was recorded for a different persona list or order")
     else:
         if Path(out_path).exists() and Path(out_path).stat().st_size:
             raise BaselineMismatch(f"{out_path} already has records but no identity file")
-        mp.write_text(json.dumps({**ident, "crowd_id": crowd_id}, indent=2, sort_keys=True) + "\n")
+        mp.write_text(json.dumps({**ident, "crowd_id": crowd_id, "persona_ids": persona_ids},
+                                 indent=2, sort_keys=True) + "\n")
     return await _orch.run_crowd(store, {"A": None}, personas, llm=llm, crowd_id=crowd_id, out_path=out_path,
                                  model=model, prompt_commit=prompt_commit, seed=seed, variant=variant,
                                  session_kwargs=dict(ident["session"]), **crowd_kwargs)
@@ -135,10 +154,15 @@ class CompareSummary:
     exposed: int = 0                 # forked at first exposure
     diverged: int = 0                # forked where the shopper's action no longer exists on B
     changed_unflagged: int = 0       # forked where the reader text differs but nothing changed was flagged in view
+    baseline_error_steps: int = 0    # forked before a baseline step that itself logged an error
     baseline_errors: list = field(default_factory=list)   # session ids not forked (the baseline ended in error)
     skipped: list = field(default_factory=list)           # B session ids already in out_path
     failed: list = field(default_factory=list)
-    stopped: str | None = None
+    failed_by_version: dict = field(default_factory=dict)  # {"B": n}: failed sessions incl. records that ended error
+    stopped: str | None = None                            # None | "budget" | "failures"
+    dropped_usd: float = 0.0         # token-priced usage of attempts that raised (included in usd_spent)
+    gpu_seconds: float = 0.0         # GPU clock seconds charged to the allocation
+    gpu_usd: float = 0.0
     calls_made: int = 0              # model calls this run made (forked sessions only)
     calls_full_rerun: int = 0        # calls the baseline sessions made = what re-running B from scratch costs
     usd_spent: float = 0.0
@@ -148,7 +172,7 @@ class CompareSummary:
 
     @property
     def forked(self) -> int:
-        return self.exposed + self.diverged + self.changed_unflagged
+        return self.exposed + self.diverged + self.changed_unflagged + self.baseline_error_steps
 
     @property
     def calls_saved(self) -> int:
@@ -163,9 +187,15 @@ class CompareSummary:
 @dataclass
 class _Fork:
     step: int
-    kind: str                        # "exposed" | "diverged" | "changed_unflagged"
+    kind: str                        # "exposed" | "diverged" | "changed_unflagged" | "baseline_error_steps"
     replay: ReplayResult
     history: list
+
+
+def _ckey(path_or_url: str) -> str:
+    """A page's identity for the checkout test: its path, a trailing slash meaning ``index.html``."""
+    p = urlsplit(path_or_url).path or "/"
+    return p + "index.html" if p.endswith("/") else p
 
 
 def _path(url: str) -> str:
@@ -197,6 +227,10 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
                 hashes.append(obs.obs_hash)
                 return _Fork(i, kind, ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes), history)
             hashes.append(obs.obs_hash)
+            if s.get("error"):
+                # the baseline's own executor error: not replayable, and not a divergence the edit caused
+                return _Fork(i, "baseline_error_steps", ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes),
+                             history)
             act = Action.from_dict(s["action"])
             if act.type == LEAVE:
                 break                                       # the last step: the shopper leaves, nothing to execute
@@ -213,6 +247,18 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
                 return _Fork(i, "diverged", r, history)
             infos.append(res.info)
             history.append(_history_item(act, res.info, res))
+        # "never exposed" must hold at the end too: the page after the last action must be where the baseline ended
+        if steps and Action.from_dict(steps[-1]["action"]).type != LEAVE:
+            at_checkout = _ckey(page.raw.url) == _ckey(store.facts["pages"]["checkout"])
+            if at_checkout != (rec["outcome"]["end"] == "checkout") or bool(infos[-1].navigated) != bool(
+                    steps[-1]["navigated"]):
+                i = len(steps) - 1
+                history.pop()
+                await page.close()
+                page = None
+                r = await resume(browser, base_url.rstrip("/") + "/" + entry_path.lstrip("/"),
+                                 [Action.from_dict(x["action"]) for x in steps[:i]], store=store)
+                return _Fork(i, "diverged", r, history)
         await page.close()
         return None
     except BaseException:
@@ -244,14 +290,29 @@ def _relabel(store, edit, rec: dict, crowd_id: str, steps: list[dict]) -> dict:
     return log.finish(rec["outcome"]["end"], usd=0.0)
 
 
+def _sampled_order(meta: dict, recs: list[dict]) -> list[dict]:
+    """The baseline records in the personas' sampled order (never file order, which is completion order)."""
+    ids = meta.get("persona_ids")
+    if ids is None:                              # an older identity file: persona ids sort in sampled order
+        return sorted(recs, key=lambda r: r["persona"]["persona_id"])
+    pos = {pid: i for i, pid in enumerate(ids)}
+    unknown = [r["session_id"] for r in recs if r["persona"]["persona_id"] not in pos]
+    if unknown:
+        raise BaselineMismatch(f"records of personas not in the baseline's persona list: {unknown[:3]}")
+    return sorted(recs, key=lambda r: pos[r["persona"]["persona_id"]])
+
+
 async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str, prompt_commit: str,
                        n_pairs: int | None = None, crowd_id: str | None = None, concurrency: int = 32, meter=None,
                        allocation: str = "test2", apply_fn=None, changed_fn=None, browser_factory=None,
-                       run_session=None) -> CompareSummary:
+                       run_session=None, gpu_usd_per_second: float | None = None, allow_dirty: bool = False,
+                       max_failed: int | None = 10) -> CompareSummary:
     """B records for ``edit`` from a recorded baseline: never-exposed shoppers keep their baseline outcome, the rest
-    are re-run from first exposure. ``n_pairs`` takes the first n baseline sessions (file order). Records are
-    appended to ``out_path`` as they finish; sessions already there are skipped (resume)."""
+    are re-run from first exposure. ``n_pairs`` takes the first n baseline personas in sampled order (see the module
+    docstring). Records are appended to ``out_path`` as they finish; sessions already there are skipped (resume),
+    and refused (``ResumeMismatch``) if made under other settings."""
     log = _orch._logger()
+    _orch.check_run_args(llm, model, prompt_commit, allow_dirty)
     meta = _read_meta(baseline_path)
     _check(identity(store, model=model, prompt_commit=prompt_commit, seed=meta.get("seed"),
                     variant=meta.get("variant", "full"), session_kwargs=meta.get("session")),
@@ -262,6 +323,7 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
         if (r["store"], r["model"], r["prompt_commit"], r["crowd_id"]) != (
                 meta["store"], meta["model"], meta["prompt_commit"], meta["crowd_id"]):
             raise BaselineMismatch(f"record {r['session_id']} was not made under the baseline's identity")
+    recs = _sampled_order(meta, recs)
     if n_pairs is not None:
         recs = recs[:n_pairs]
     crowd_id = crowd_id or meta["crowd_id"]
@@ -270,13 +332,20 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
     apply_fn = apply_fn or _variants.apply
     changed_fn = changed_fn or _orch.compute_changed_ids
     browser_factory = browser_factory or _orch._default_browser_factory
+    prices = meter.prices if meter is not None else Prices.from_env()
+    breaker = _orch.FailureBreaker(max_failed)
     t0 = time.monotonic()
 
-    done = set()
+    existing = {}
     try:
-        done = {r["session_id"] for r in log.read_jsonl(out_path)}
+        existing = {r["session_id"]: r for r in log.read_jsonl(out_path)}
     except FileNotFoundError:
         pass
+    _orch.check_resume(existing, {
+        f"{crowd_id}/{r['persona']['persona_id']}/B": {
+            "edit": edit.name, "model": r["model"], "prompt_commit": r["prompt_commit"], "seed": r["seed"],
+            "variant": r["variant"]} for r in recs}, out_path)
+    done = set(existing)
     todo = deque()
     for r in recs:
         sid = f"{crowd_id}/{r['persona']['persona_id']}/B"
@@ -296,6 +365,20 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
     cache: dict = {}
     stop = asyncio.Event()
     servers = {}
+    executor = _orch.llm_executor(concurrency)
+    stack = ExitStack()
+    clock = stack.enter_context(_orch.gpu_clock(meter, allocation, gpu_usd_per_second))
+
+    def halt(reason: str) -> None:
+        stop.set()
+        summ.stopped = summ.stopped or reason
+
+    def fail() -> None:
+        breaker.fail("B")
+        summ.failed_by_version = dict(breaker.by_version)
+        if breaker.tripped:
+            halt("failures")
+
     try:
         async with browser_factory() as browser:
             servers["B"] = await asyncio.to_thread(apply_fn, store, edit)
@@ -303,7 +386,7 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
             changed = await changed_fn(store, edit, servers["A"], servers["B"], browser)
             url = servers["B"].url
 
-            async def one(rec, sid):
+            async def one(rec, sid, probe):
                 persona = Persona.from_dict(rec["persona"])
                 fork = await find_fork(browser, url, store, edit, changed, rec, entry_path)
                 if fork is None:
@@ -311,16 +394,21 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
                     out = _relabel(store, edit, rec, crowd_id, steps)
                     kind = "never"
                 else:
-                    k = fork.step
-                    steps = _b_steps(store, edit, rec["steps"][:k], cache)
-                    state = MentalState.from_dict(rec["steps"][k - 1]["state"]) if k else None
-                    cfg = SessionConfig(store=store, crowd_id=crowd_id, page_version="B", edit=edit, changed=changed,
-                                        seed=rec["seed"], model=model, prompt_commit=prompt_commit,
-                                        allocation=allocation, variant=rec["variant"], **meta["session"])
-                    out = await run_session(
-                        browser, llm, persona, cfg, base_url=url, meter=meter,
-                        resume_from={"replay": fork.replay, "steps": steps, "session_id": rec["session_id"],
-                                     "history": fork.history, "state": state})
+                    try:
+                        k = fork.step
+                        steps = _b_steps(store, edit, rec["steps"][:k], cache)
+                        state = MentalState.from_dict(rec["steps"][k - 1]["state"]) if k else None
+                        cfg = SessionConfig(store=store, crowd_id=crowd_id, page_version="B", edit=edit,
+                                            changed=changed, seed=rec["seed"], model=model,
+                                            prompt_commit=prompt_commit, allocation=allocation,
+                                            variant=rec["variant"], **meta["session"])
+                        resume_from = {"replay": fork.replay, "steps": steps, "session_id": rec["session_id"],
+                                       "history": fork.history, "state": state}
+                    except BaseException:
+                        await fork.replay.page.close()   # run_session would have closed it; it never started
+                        raise
+                    out = await run_session(browser, probe, persona, cfg, base_url=url, meter=meter,
+                                            resume_from=resume_from, executor=executor)
                     kind = fork.kind
                 log.append_jsonl(out_path, out)
                 return kind, (fork.step if fork else None), out
@@ -328,19 +416,24 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
             async def worker():
                 while todo and not stop.is_set():
                     rec, sid = todo.popleft()
+                    breaker.start()
                     last = None
                     for attempt in (1, 2):
+                        probe = _orch.SessionLLM(llm)
                         try:
-                            kind, k, out = await one(rec, sid)
+                            kind, k, out = await one(rec, sid, probe)
                         except BudgetExceeded:
-                            stop.set()
-                            summ.stopped = "budget"
+                            summ.dropped_usd += prices.cost(probe.usage)
+                            halt("budget")
                             break
                         except _orch._PROGRAMMING_ERRORS as e:
+                            summ.dropped_usd += prices.cost(probe.usage)
                             summ.failed.append({"session_id": sid, "error": f"{type(e).__name__}: {e}",
                                                 "attempts": attempt})
+                            fail()
                             break
                         except Exception as e:
+                            summ.dropped_usd += prices.cost(probe.usage)
                             last = e
                             continue
                         if kind == "never":
@@ -350,10 +443,13 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
                             summ.fork_steps.append(k)
                             summ.calls_made += out["usage"]["calls"]
                             summ.usd_spent += out["usage"]["usd"]
+                        if out["outcome"]["end"] == "error":
+                            fail()
                         break
                     else:
                         summ.failed.append({"session_id": sid, "error": f"{type(last).__name__}: {last}",
                                             "attempts": 2})
+                        fail()
 
             workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(todo)))]
             try:
@@ -364,10 +460,15 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
                 await asyncio.gather(*workers, return_exceptions=True)
                 raise
     finally:
+        executor.shutdown(wait=False, cancel_futures=True)
         for srv in servers.values():
             try:
                 await asyncio.to_thread(srv.close)
             except Exception:
                 pass
+        stack.close()
+    summ.usd_spent += summ.dropped_usd
+    if clock is not None:
+        summ.gpu_seconds, summ.gpu_usd = clock.seconds, clock.usd
     summ.wall_seconds = time.monotonic() - t0
     return summ

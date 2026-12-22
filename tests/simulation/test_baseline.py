@@ -44,7 +44,7 @@ def _write_baseline(tmp_path, **kw):
 
 def _compare(path, **kw):
     edit = V.load_edit(STORE.root / "edits" / "vague-cta.edit.js")
-    args = dict(llm=None, out_path=path.with_name("b.jsonl"), model="fake", prompt_commit="abc1234")
+    args = dict(llm=None, out_path=path.with_name("b.jsonl"), model="fake", prompt_commit="abc1234", allow_dirty=True)
     args.update(kw)
     return run(BL.compare_edit(STORE, edit, path, **args))
 
@@ -83,7 +83,63 @@ def test_a_file_without_identity_is_refused(tmp_path):
         _compare(p)
     with pytest.raises(BL.BaselineMismatch):
         run(BL.record_baseline(STORE, [], llm=None, crowd_id="c", out_path=_with_records(tmp_path),
-                               model="m", prompt_commit="c"))
+                               model="m", prompt_commit="c", allow_dirty=True))
+
+
+@pytest.fixture
+def loose_logs(monkeypatch):
+    """The minimal records below are not full session records, so read them without validation."""
+    from types import SimpleNamespace
+
+    def read(path):
+        with open(path) as f:
+            return [json.loads(x) for x in f if x.strip()]
+    monkeypatch.setattr(O, "_logger", lambda: SimpleNamespace(read_jsonl=read))
+
+
+def _error_rec(persona, crowd_id="bl"):
+    """A minimal baseline record that ended in error: selected by compare_edit but never forked."""
+    return {"schema_version": "1.0", "session_id": f"{crowd_id}/{persona.persona_id}/A", "page_version": "A",
+            "store": STORE.slug,
+            "model": "fake", "prompt_commit": "abc1234", "crowd_id": crowd_id, "persona": {"persona_id": persona.persona_id},
+            "seed": 5, "variant": "full", "outcome": {"end": "error"}, "usage": {"calls": 1, "usd": 0.0}}
+
+
+def test_n_pairs_takes_the_first_personas_in_sampled_order_not_file_order(tmp_path, loose_logs):
+    import random
+    ps = sample(8, 4)
+    path = tmp_path / "base.jsonl"
+    ident = BL.identity(STORE, model="fake", prompt_commit="abc1234", seed=3)
+    BL.meta_path(path).write_text(json.dumps({**ident, "crowd_id": "bl", "persona_ids": [p.persona_id for p in ps]}))
+    recs = [_error_rec(p) for p in ps]
+    chosen = []
+    for shuffle_seed in (1, 2, 3):                       # the file is written in completion order
+        shuffled = recs[:]
+        random.Random(shuffle_seed).shuffle(shuffled)
+        path.write_text("".join(json.dumps(r) + "\n" for r in shuffled))
+        chosen.append(_compare(path, n_pairs=3).baseline_errors)
+    assert chosen[0] == chosen[1] == chosen[2] == [f"bl/{p.persona_id}/A" for p in ps[:3]]
+
+
+def test_an_older_identity_file_falls_back_to_persona_id_order(tmp_path, loose_logs):
+    ps = sample(5, 4)
+    path = _write_baseline(tmp_path)
+    path.write_text("".join(json.dumps(_error_rec(p)) + "\n" for p in reversed(ps)))
+    assert _compare(path, n_pairs=2).baseline_errors == [f"bl/{p.persona_id}/A" for p in sorted(ps, key=lambda p: p.persona_id)[:2]]
+
+
+def test_resuming_over_records_made_under_other_settings_is_refused(tmp_path, loose_logs):
+    ps = sample(2, 4)
+    path = tmp_path / "base.jsonl"
+    ident = BL.identity(STORE, model="fake", prompt_commit="abc1234", seed=3)
+    BL.meta_path(path).write_text(json.dumps({**ident, "crowd_id": "bl", "persona_ids": [p.persona_id for p in ps]}))
+    ok = {**_error_rec(ps[0]), "outcome": {"end": "leave"}, "seed": 11, "variant": "full"}
+    path.write_text(json.dumps(ok) + "\n")
+    old = tmp_path / "b.jsonl"
+    old.write_text(json.dumps({"schema_version": "1.0", "session_id": f"bl/{ps[0].persona_id}/B", "edit": "vague-cta", "model": "OTHER",
+                               "prompt_commit": "abc1234", "seed": 11, "variant": "full"}) + "\n")
+    with pytest.raises(O.ResumeMismatch, match="model"):
+        _compare(path, out_path=old)
 
 
 def _with_records(tmp_path):
@@ -130,7 +186,7 @@ class CohortLLM:
 
 
 PERSONAS = sample(9, 0)
-KW = dict(model="fake", prompt_commit="abc1234")
+KW = dict(model="fake", prompt_commit="abc1234", allow_dirty=True)
 REMOVE_LINK = V.parse_edit(
     '/* ecosim-edit\n{"name": "drop-link", "kind": "defect", "expected": "worse", "pages": ["/collections/*.html"],'
     ' "description": "test: removes the product link the scripted shopper uses"}\n*/\n'
@@ -198,3 +254,69 @@ def test_compare_edit_equals_running_b_from_scratch(base, tmp_path, edit_name):
                 assert r["usage"]["calls"] == 0 and r["first_exposure_step"] is None
     else:
         assert summ.diverged > 0 and summ.changed_unflagged == 0
+
+
+# ------------------------------------------------------------------ slow: find_fork end state, error steps, leaks
+
+NOOP = V.parse_edit(
+    '/* ecosim-edit\n{"name": "noop-about", "kind": "defect", "expected": "worse", "pages": ["/about.html"],'
+    ' "description": "test: touches only a page nobody visits"}\n*/\n'
+    'var h = document.querySelector("h1"); if (h) h.textContent += "";\n')
+NO_CHANGE = V.ChangedIds(frozenset(), frozenset(), frozenset())
+
+
+def _find(rec, edit=NOOP, changed=NO_CHANGE):
+    async def go():
+        with _unsafe(STORE, edit) as srv:
+            async with __import__("ecosim.world.browser", fromlist=["x"]).Browser() as b:
+                fork = await BL.find_fork(b, srv.url, STORE, edit, changed, rec, "/index.html")
+                if fork is not None:
+                    await fork.replay.page.close()
+                assert not b._handles, "a page leaked"
+                return fork
+    return run(go())
+
+
+@slow
+def test_never_exposed_is_checked_against_the_end_state(base):
+    _, a_recs, _ = base
+    rec = next(r for r in a_recs if r["outcome"]["end"] == "checkout")
+    assert _find(rec) is None                                        # matches to the end: really never exposed
+    lied = copy.deepcopy(rec)
+    lied["outcome"]["end"] = "step_cap"                              # B ends at checkout, the baseline did not
+    f = _find(lied)
+    assert f is not None and f.kind == "diverged" and f.step == len(rec["steps"]) - 1
+    lied = copy.deepcopy(rec)
+    lied["steps"][-1]["navigated"] = False                           # the last action navigated on B but not in A
+    f = _find(lied)
+    assert f is not None and f.kind == "diverged" and f.step == len(rec["steps"]) - 1 and len(f.history) == f.step
+
+
+@slow
+def test_a_baseline_step_that_logged_an_error_is_not_replayed_as_a_divergence(base):
+    _, a_recs, _ = base
+    rec = copy.deepcopy(next(r for r in a_recs if len(r["steps"]) >= 4))
+    rec["steps"][2]["error"] = "ElementNotInteractable: whatever"
+    f = _find(rec)
+    assert f.kind == "baseline_error_steps" and f.step == 2 and len(f.history) == 2
+
+
+@slow
+def test_the_replay_page_is_closed_if_anything_raises_before_run_session(base, tmp_path, monkeypatch):
+    path, _, _ = base
+    seen = []
+
+    def factory():
+        from ecosim.world.browser import Browser
+        b = Browser()
+        seen.append(b)
+        return b
+
+    def boom(d):
+        raise ValueError("bad state")
+    monkeypatch.setattr(BL.MentalState, "from_dict", staticmethod(boom))
+    edit = V.load_edit(STORE.root / "edits" / "vague-cta.edit.js")
+    summ = run(BL.compare_edit(STORE, edit, path, llm=CohortLLM(), out_path=tmp_path / "b.jsonl", concurrency=4,
+                               apply_fn=_unsafe, browser_factory=factory, **KW))
+    assert summ.failed and "bad state" in summ.failed[0]["error"]
+    assert seen and not seen[0]._handles
