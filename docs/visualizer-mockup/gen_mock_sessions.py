@@ -77,10 +77,27 @@ SCHEMA_VERSION = "0.1-draft"
 CROWD_ID = "crowd-demo-01"
 STORE = "mock-store-demo"
 MODEL = "Qwen3-30B-A3B-Instruct-2507"
-EDIT = "shipping-in-pricing"  # version B shows the shipping cost next to the price
+# Page versions = generations. Each one is an edit of the same store; the shoppers' rules never change.
+EDITS = {
+    "A": None,
+    "B": "shipping-in-pricing",               # shipping cost shown next to the price
+    "C": "pricing-first+shipping-in-pricing", # B, plus pricing moved up to right after the hero
+}
+VERSIONS = list(EDITS)
 STEP_CAP = 20
 
 SECTIONS = ["hero", "features", "plans", "pricing", "reviews", "shipping", "faq", "footer"]
+ORDER = {"A": SECTIONS, "B": SECTIONS,
+         "C": ["hero", "pricing", "plans", "features", "reviews", "shipping", "faq", "footer"]}
+
+
+def first_exposure(version: str, section: str, i: int) -> bool:
+    """True at the step the shopper first sees what this version changed (plan 1.6)."""
+    if version == "B":
+        return section == "pricing"
+    if version == "C":
+        return True  # pricing now sits just under the hero, inside the first screen
+    return False
 STAGES = ["explore", "evaluate", "compare", "decide", "confirm"]
 
 # Mock store facts (invented).
@@ -171,10 +188,11 @@ def belief(section: str, version_seen: str, persona: dict, rng: random.Random) -
 def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, int | None]:
     """Run one mock session.
 
-    Before the shopper first sees the edited section, nothing here reads `version`
-    and the random stream is the same as on A, so B's prefix equals A's exactly.
+    Before the shopper first sees the edited part, nothing here reads `version`
+    and the random stream is the same as on A, so the prefix equals A's exactly.
     That matches plan 3.2 (fork at first exposure).
     """
+    order = ORDER[version]
     rng = random.Random(seed)
     ps, pat = persona["price_sensitivity"], persona["patience"]
     budget = persona["budget"]
@@ -188,8 +206,8 @@ def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, 
     steps: list[dict] = []
 
     for i in range(STEP_CAP):
-        section = SECTIONS[cur]
-        if version == "B" and section == "pricing" and exposure is None:
+        section = order[cur]
+        if exposure is None and first_exposure(version, section, i):
             exposure = i
             seen_version = "B"
             rng = random.Random(seed * 7919 + 1)  # the decisions diverge from here on
@@ -256,7 +274,7 @@ def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, 
             elif roll < 0.12 and cur > 1:
                 action = {"type": "back"}
                 cur -= 1
-                intention = f"Go back up to {SECTIONS[cur]} to check something."
+                intention = f"Go back up to {order[cur]} to check something."
             elif roll < 0.22:
                 action = {"type": "read"}
                 intention = f"Read the {section} section more closely."
@@ -268,16 +286,16 @@ def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, 
                 action = {"type": "search", "text": "decaf"}
                 intention = "See if they have decaf."
             else:
-                nxt = min(cur + 1, len(SECTIONS) - 1)
+                nxt = min(cur + 1, len(order) - 1)
                 if stage_i >= 3 and "plans" in seen and section not in CART_SECTIONS:
-                    nxt = SECTIONS.index("plans")
-                action = {"type": "scroll_to", "section": SECTIONS[nxt]}
-                intention = f"Scroll to {SECTIONS[nxt]}."
+                    nxt = order.index("plans")
+                action = {"type": "scroll_to", "section": order[nxt]}
+                intention = f"Scroll to {order[nxt]}."
                 cur = nxt
 
         steps.append({
             "step": i,
-            "obs_hash": h(seen_version, section, i),
+            "obs_hash": h(version if exposure is not None else "A", section, i),
             "section": section,
             "state": {
                 "stage": STAGES[stage_i],
@@ -308,7 +326,7 @@ def record(persona: dict, seed: int, version: str, steps, outcome, exposure) -> 
         "store": STORE,
         "page_version": version,
         "page_hash": h(STORE, version),
-        "edit": EDIT if version == "B" else None,
+        "edit": EDITS[version],
         "seed": seed,
         "model": MODEL,
         "persona": persona,
@@ -355,13 +373,15 @@ EDIT_ONLY = {"pricing/ship"}  # elements the B edit adds
 
 def page_layout(version: str) -> dict:
     sections, y = [], 0
-    for name, height, els in PAGE:
+    by_name = {name: (height, els) for name, height, els in PAGE}
+    for name in ORDER[version]:
+        height, els = by_name[name]
         elements = [{"id": el_id(k), "role": role, "text": text, "changed": k in EDIT_ONLY}
-                    for k, role, text in els if version == "B" or k not in EDIT_ONLY]
+                    for k, role, text in els if version != "A" or k not in EDIT_ONLY]
         sections.append({"name": name, "y": y, "height": height, "elements": elements})
         y += height
-    return {"page_hash": h(STORE, version), "edit": EDIT if version == "B" else None, "height": y,
-            "changed_ids": [el_id(k) for k in EDIT_ONLY] if version == "B" else [],
+    return {"page_hash": h(STORE, version), "edit": EDITS[version], "height": y,
+            "changed_ids": [el_id(k) for k in EDIT_ONLY] if version != "A" else [],
             "sections": sections}
 
 
@@ -376,7 +396,7 @@ def main() -> None:
     with open(args.pages_out, "w") as f:
         json.dump({"schema_version": SCHEMA_VERSION, "store": STORE,
                    "viewport": {"width": 1280, "height": 800},
-                   "pages": {v: page_layout(v) for v in ("A", "B")}}, f, indent=1)
+                   "pages": {v: page_layout(v) for v in VERSIONS}}, f, indent=1)
 
     rng = random.Random(args.seed)
     with open(args.out, "w") as f:
@@ -384,12 +404,13 @@ def main() -> None:
             persona = sample_persona(i, rng)
             seed = args.seed * 1000 + i
             a_steps, a_out, _ = simulate(persona, seed, "A")
-            b_steps, b_out, expo = simulate(persona, seed, "B")
-            # Check the 3.2 invariant: B's steps before first exposure equal A's.
-            k = expo if expo is not None else len(b_steps)
-            assert b_steps[:k] == a_steps[:k], persona["persona_id"]
             f.write(json.dumps(record(persona, seed, "A", a_steps, a_out, None)) + "\n")
-            f.write(json.dumps(record(persona, seed, "B", b_steps, b_out, expo)) + "\n")
+            for v in VERSIONS[1:]:
+                steps, out, expo = simulate(persona, seed, v)
+                # Check the 3.2 invariant: steps before first exposure equal A's.
+                k = expo if expo is not None else len(steps)
+                assert steps[:k] == a_steps[:k], (persona["persona_id"], v)
+                f.write(json.dumps(record(persona, seed, v, steps, out, expo)) + "\n")
 
 
 if __name__ == "__main__":
