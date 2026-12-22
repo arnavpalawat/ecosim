@@ -338,11 +338,186 @@ def test_check_contract_end_to_end(crowd):
     assert rep["sample"]["population"] == 3 and rep["sample"]["sampled"] >= 1 and rep["steps"]["all"]["steps"] >= 7
 
 
-@pytest.mark.xfail(strict=True, reason="TODO(shopper-memory): the checker replay does not feed the shopper-memory "
-                   "tracker into build_messages yet; it depends on the other lane's llm_policy API. Remove this "
-                   "xfail when _check_session takes and feeds the tracker, so the crowd and the checker see the "
-                   "same prompt.")
-def test_check_session_feeds_the_shopper_memory_tracker():
-    import inspect
-    sig = inspect.signature(C._check_session)
-    assert "memory" in sig.parameters or "tracker" in sig.parameters
+# ---------------------------------------------------------------- shopper memory (the seen block)
+
+def _stub_replay(monkeypatch, observations):
+    """``_check_session`` on canned observations: no browser. Every step is a ``read``, the last a ``leave``."""
+    from types import SimpleNamespace as NS
+    from ecosim.config.action_config import Action
+    from ecosim_fakes import STATE, FakeLLM, act
+    # ``_check_session`` imports this lazily; import it now, before the patches below, or a first import inside the
+    # patched window would bind the stubs into ``llm_policy`` (``from ... import read``) for the rest of the process
+    import ecosim.policy.llm_policy  # noqa: F401
+    queue = list(observations)
+
+    async def read(page):
+        return queue.pop(0)
+
+    async def can_go_back(page):
+        return False
+
+    async def execute(page, action, obs, store=None):
+        return NS(info=NS(error=None, target_role=None, target_name=None, navigated=False), obs=obs)
+
+    async def closed():
+        return None
+
+    async def server(rec):
+        return NS(url="http://shop.test")
+
+    async def open_page(url):
+        return NS(close=closed)
+    monkeypatch.setattr("ecosim.world.page_reader.read", read)
+    monkeypatch.setattr("ecosim.world.transitions.can_go_back", can_go_back)
+    monkeypatch.setattr("ecosim.world.transitions.execute", execute)
+    n = len(observations)
+    steps = [{"obs_hash": o.obs_hash, "state": STATE, "metric_type": "leave" if k == n - 1 else "read",
+              "action": Action(type="leave" if k == n - 1 else "read").to_dict()} for k, o in enumerate(observations)]
+    rec = {"session_id": "c/p0/A", "page_version": "A", "persona": None, "seed": 5, "variant": "full",
+           "entry_path": "/index.html", "edit": None, "forked_from": None, "steps": steps}
+    env = NS(store=None, server=server, browser=NS(open_page=open_page))
+    llm = FakeLLM(lambda pg, k: act(type="read"))
+
+    def go(**over):
+        del llm.calls[:]
+        queue[:] = list(observations)
+        sc = run(C._check_session(env, {**rec, **over}, llm, meter=None, allocation="test2", max_tokens=700,
+                                  temperature=0.0, skip_copied=True, stop=asyncio.Event()))
+        assert sc.mismatch is None
+        return [c["messages"] for c in llm.calls]
+    return go
+
+
+def _index_obs():
+    from ecosim.world.page_reader import read_html
+    root = Path(__file__).resolve().parents[2] / "stores" / "tamsin-hollow"
+    obs = read_html((root / "index.html").read_text(encoding="utf-8"), url="http://shop.test/index.html")
+    heads = [s.heading for s in obs.sections if s.heading]
+    assert len(heads) >= 3 and len(set(heads)) == len(heads)
+    return obs, heads
+
+
+def _in_view(obs, *headings):
+    """``obs`` as a layout-mode observation with exactly the sections under ``headings`` in view."""
+    from dataclasses import replace
+    return replace(obs, mode="layout", sections=[replace(s, in_view=s.heading in headings) for s in obs.sections])
+
+
+def test_check_session_feeds_the_shopper_memory_tracker(monkeypatch):
+    """The replay observes each page read before that step's prompt, as ``run_session`` does: the checker's prompt
+    remembers what was in view at earlier steps, and equals ``build_messages`` with a tracker fed in that order."""
+    from ecosim.cognition.mental_state import MentalState
+    from ecosim.cognition.prompts import HistoryItem, SeenTracker, build_messages
+    from ecosim.config.action_config import Action
+    from ecosim_fakes import STATE
+    obs, heads = _index_obs()
+    first, mid, last = heads[0], heads[1], heads[-1]
+    seq = [_in_view(obs, first), _in_view(obs, last), _in_view(obs, mid)]
+    go = _stub_replay(monkeypatch, seq)
+    got = go()
+    assert len(got) == 3
+    blocks = [m[2]["content"] for m in got]
+    assert f"On this page you have already looked at: {first}." in blocks[0]
+    # step 1: the first heading has scrolled out of view, and is remembered
+    assert f"On this page you have already looked at: {first}; {last}." in blocks[1]
+    assert "Not yet looked at: " in blocks[1] and mid in blocks[1].split("Not yet looked at: ")[1].split("\n")[0]
+    assert all("Pages visited: this page." in b for b in blocks)
+    # the same thing, said as the contract: a tracker fed read-by-read, this step's read included
+    seen, history, state = SeenTracker(), [], None
+    for k, o in enumerate(seq):
+        seen.observe(o)
+        assert got[k] == build_messages(o, None, history, state, variant="full", seen=seen)
+        history.append(HistoryItem(Action(type="read"), None, None, False, None))
+        state = MentalState.from_dict(STATE)
+    # a forked session's copied steps are not asked, but what they showed is still remembered
+    forked = go(forked_from={"session_id": "c/p0/A", "step": 2})
+    assert len(forked) == 1 and forked[0] == got[2]
+    assert all(h in forked[0][2]["content"].split("already looked at: ")[1].split("\n")[0] for h in (first, mid, last))
+
+
+def test_static_mode_replay_has_no_seen_block(monkeypatch):
+    obs, _ = _index_obs()
+    assert obs.mode == "static"
+    got = _stub_replay(monkeypatch, [obs, obs])()
+    assert len(got) == 2
+    assert not any("Pages visited" in m[2]["content"] or "looked at" in m[2]["content"] for m in got)
+
+
+def _scrolling_shopper(pg, n):
+    """The scripted shopper, as a pure function of the page: scrolls the home page once (so what was in view changes
+    within a page), reads the vague-CTA edit's 'Continue' as 'Add to cart', and leaves if the product link is gone."""
+    import re
+    from ecosim_fakes import act, shopper
+    if pg.path == "/index.html":
+        m = re.search(r"^--- \[(s-[0-9a-f]+)\] Shop by category \[below\]$", pg.text, re.M)
+        if m:
+            return act(type="scroll_to", target=m.group(1))
+    if pg.path == "/collections/wall-art.html" and pg.find("link", href="/products/dune-gradient-print.html")[0] is None:
+        return act(type="leave")
+    pg.els = [(i, r, "Add to cart" if (r, n_) == ("button", "Continue") else n_, v, h) for i, r, n_, v, h in pg.els]
+    return shopper(pg)
+
+
+@slow
+@pytest.mark.parametrize("edit_name", ["vague-cta", "drop-link"])
+def test_rebuilt_prompt_is_byte_identical_to_the_session_loops(tmp_path, edit_name):
+    """Sessions recorded by the real session loop (A from scratch, B forked from A by ``compare_edit``): at every
+    step the checker asks, its messages and schema are exactly the ones the loop sent the crowd model."""
+    pytest.importorskip("playwright")
+    from ecosim.policy.llm_policy import stable_hash
+    from ecosim.profile.profile_sampler import sample
+    from ecosim.simulation import baseline as BL
+    from ecosim.simulation.episode_logger import read_jsonl
+    from ecosim.world import variants as V
+    from ecosim.world.store import load_store
+    from ecosim_fakes import FakeLLM
+    store = load_store("tamsin-hollow")
+    if edit_name == "vague-cta":
+        edit = V.load_edit(store.root / "edits" / "vague-cta.edit.js")
+    else:
+        edit = V.parse_edit(
+            '/* ecosim-edit\n{"name": "drop-link", "kind": "defect", "expected": "worse", "pages": '
+            '["/collections/*.html"], "description": "test: removes the product link the scripted shopper uses"}\n*/\n'
+            'var a = document.querySelector(\'a[href="/products/dune-gradient-print.html"]\'); if (a) a.remove();\n')
+
+    def unsafe(s, e):
+        return V.apply(s, e, allow_unsafe=True)
+    kw = dict(model="fake", prompt_commit=PC, allow_dirty=True)
+    a_path, b_path = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    a_llm, b_llm = FakeLLM(_scrolling_shopper), FakeLLM(_scrolling_shopper)
+    res = run(BL.record_baseline(store, sample(2, 0), llm=a_llm, crowd_id="mem", out_path=a_path, seed=3,
+                                 concurrency=2, **kw))
+    assert res.failed == []
+    summ = run(BL.compare_edit(store, edit, a_path, llm=b_llm, out_path=b_path, concurrency=2, apply_fn=unsafe, **kw))
+    assert summ.failed == [] and summ.forked == 2
+    a_recs, b_recs = list(read_jsonl(a_path)), list(read_jsonl(b_path))
+    assert len(a_recs) == len(b_recs) == 2 and len({r["seed"] for r in a_recs}) == 2
+
+    def sent(llm):                       # the loop's calls by seed: (session seed, step, attempt 1); no retries here
+        return {c["seed"]: c for c in llm.calls}
+
+    compared = 0
+    for recs, loop_llm, edits in ((a_recs, a_llm, None), (b_recs, b_llm, {edit.name: edit})):
+        chk = FakeLLM(_scrolling_shopper)
+        sc = run(C.check_steps(store, recs, llm=chk, edits=edits, concurrency=2, apply_fn=unsafe))
+        assert sc.failed == [] and [(s.session_id, s.mismatch, s.excluded) for s in sc.sessions
+                                    if s.mismatch or s.excluded] == []
+        loop, mine = sent(loop_llm), sent(chk)
+        assert len(mine) == len(chk.calls) == len(loop) == len(loop_llm.calls)   # every loop call is checked, once
+        for r in recs:
+            k = r["forked_from"]["step"] if r.get("forked_from") else 0
+            assert (k > 0) == (recs is b_recs) and k < len(r["steps"])
+            for i in range(k, len(r["steps"])):
+                crowd, checker = loop[stable_hash(r["seed"], i, 1)], mine[stable_hash(r["seed"], i)]
+                assert checker["messages"] == crowd["messages"], (r["session_id"], i)
+                assert [m["content"].encode() for m in checker["messages"]] == \
+                    [m["content"].encode() for m in crowd["messages"]]
+                assert checker["schema"] == crowd["schema"]
+                compared += 1
+            last = loop[stable_hash(r["seed"], len(r["steps"]) - 1, 1)]["messages"][2]["content"]
+            if recs is b_recs:           # the forked session's own prompts carry the replayed prefix's memory
+                assert "Pages visited: Tamsin Hollow | Home decor; " in last
+    assert compared == len(a_llm.calls) + len(b_llm.calls) > 0
+    # the home page was scrolled, so its second prompt remembers a section that the scroll moved out of view or kept
+    home2 = sent(a_llm)[stable_hash(a_recs[0]["seed"], 1, 1)]["messages"][2]["content"]
+    assert "Shop by category" in home2.split("already looked at: ")[1].split("\n")[0]

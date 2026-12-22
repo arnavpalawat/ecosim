@@ -18,7 +18,8 @@ Two modes
   recovered by re-driving the browser: for each sampled session, open its entry page on the right page version
   (the session's edit, or the unedited store), and for every step ``read`` the page, require ``obs.obs_hash`` to equal
   the logged one, rebuild the prompt exactly as ``run_session`` did (``build_messages`` with the persona, the history
-  rebuilt from the replay, the previous step's logged mental state, the logged variant; ``step_schema`` with the live
+  rebuilt from the replay, the previous step's logged mental state, the logged variant, and the shopper-memory
+  ``SeenTracker`` fed every page read so far in the replay, this step's included; ``step_schema`` with the live
   ``can_go_back``), ask the checker, compare, then execute the CROWD's logged action and carry on. The checker never
   steers the page, so each step is an independent paired comparison.
   An ``obs_hash`` mismatch is REPORTED (in ``SessionStepCheck.mismatch``, and in the report) and ends that session's
@@ -66,7 +67,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 
 from ecosim.cognition.mental_state import MentalState, StepOutputError
-from ecosim.cognition.prompts import HistoryItem, build_messages, parse_step, step_schema
+from ecosim.cognition.prompts import HistoryItem, SeenTracker, build_messages, parse_step, step_schema
 from ecosim.config.action_config import CLICK, CLICK_OTHER, CLICK_PURCHASE, LEAVE, Action, IllegalAction, \
     StaleObservation, metric_type, validate
 from ecosim.evaluation.scorer import wilson
@@ -262,10 +263,10 @@ async def _click_metric(page, store, act: Action) -> str:
 
 async def _check_session(env: _Env, rec: dict, llm, *, meter, allocation, max_tokens, temperature, skip_copied,
                          stop: asyncio.Event) -> SessionStepCheck:
-    # TODO(shopper-memory): the crowd's prompt now includes the shopper-memory tracker's text (the other lane's
-    # llm_policy wiring). This replay must feed the same tracker, step by step, into ``build_messages``, or the
-    # checker is asked a different question than the crowd was. Not done in this pass (it depends on that lane's
-    # API); ``test_check_session_feeds_the_shopper_memory_tracker`` is xfail(strict=True) so it cannot be forgotten.
+    # Shopper memory: the crowd's prompt carries a "what you've already looked at" block from a ``SeenTracker``
+    # (``run_session``). The replay feeds its own tracker in the same order: every page read is observed before that
+    # step's prompt is built or its action executed, copied (not asked) steps included. ``baseline.find_fork``
+    # rebuilds the tracker the same way for a forked session; the one ``observe`` line is mirrored here, not shared.
     from ecosim.policy.llm_policy import stable_hash
     from ecosim.world.page_reader import read
     from ecosim.world.transitions import can_go_back, execute
@@ -277,9 +278,11 @@ async def _check_session(env: _Env, rec: dict, llm, *, meter, allocation, max_to
     page = await env.browser.open_page(srv.url.rstrip("/") + "/" + rec["entry_path"].lstrip("/"))
     history: list[HistoryItem] = []
     state = None
+    seen = SeenTracker()
     try:
         for i, s in enumerate(rec["steps"]):
             obs = await read(page)
+            seen.observe(obs)                            # as run_session: before the prompt, before the action
             if obs.obs_hash != s["obs_hash"]:
                 sc.mismatch = {"step": i, "reason": "obs_hash differs on replay", "expected": s["obs_hash"],
                                "got": obs.obs_hash}
@@ -292,7 +295,7 @@ async def _check_session(env: _Env, rec: dict, llm, *, meter, allocation, max_to
                 sc.copied_skipped += 1
             else:
                 back = await can_go_back(page)
-                messages = build_messages(obs, persona, history, state, variant=rec["variant"])
+                messages = build_messages(obs, persona, history, state, variant=rec["variant"], seen=seen)
                 schema = step_schema(obs, can_go_back=back)
                 cact, ctype = None, INVALID
                 try:
