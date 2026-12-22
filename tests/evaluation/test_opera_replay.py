@@ -152,7 +152,7 @@ def test_sample_is_deterministic_tagged_and_labelled(opera, monkeypatch):
             assert sum("uniform" in e["tags"] for e in es) <= 2
             for e in es:
                 assert e["true"] == TRUTH[(e["session_id"], e["index"])]
-                assert ("rare" in e["tags"]) == (e["true"] in ("leave", "click_purchase"))  # every rare step is in
+                assert ("rare" in e["tags"]) == (e["true"] in ("leave", "click_purchase", "back"))  # every rare step is in
                 assert e["tags"] == sorted(set(e["tags"])) and e["tags"]
     keys = [e["key"] for e in a["test"] + a["tuning"]]
     assert len(keys) == len(set(keys))
@@ -312,6 +312,11 @@ def _synthetic(n_users=12, copies=2):
     return entries
 
 
+def _meta(usd_per_step, steps=1000, in_flight=30.0):
+    return {"gpu_usd_per_second": 0.001, "wall_seconds": usd_per_step * steps / 0.001, "steps": steps,
+            "mean_in_flight": in_flight, "gpu_type": "H100"}
+
+
 def _rows(entries, pred, usd=0.0, invalid=None):
     out = []
     for e in entries:
@@ -342,7 +347,8 @@ def test_score_perfect_vs_always_scroll_and_baseline():
     scroll = _rows(es, lambda e: "scroll_to", usd=0.0005)
     b1 = _rows(es, lambda e: "scroll_to")
     b3 = _rows(es, lambda e: "scroll_to")
-    sc = R.score_replay({"perfect": perfect, "scroll": scroll}, {"B1": b1, "B3": b3}, n_boot=200, n_perm=5000)
+    sc = R.score_replay({"perfect": perfect, "scroll": scroll}, {"B1": b1, "B3": b3}, n_boot=200, n_perm=5000,
+                        meta_by_model={"perfect": _meta(0.002), "scroll": _meta(0.001)})
     P = sc["predictors"]
     assert P["perfect"]["macro_recall"] == 1.0 and P["perfect"]["uniform_accuracy"] == 1.0
     assert P["scroll"]["macro_recall"] == pytest.approx(1 / 6) and P["scroll"]["macro_recall_check"] == pytest.approx(1 / 6)
@@ -355,7 +361,8 @@ def test_score_perfect_vs_always_scroll_and_baseline():
     assert P["scroll"]["leave"]["f1"] == 0.0
     # purchase recall counts uniform and rare steps; precision uniform only
     assert P["perfect"]["click_purchase"]["n_true_all"] == 24
-    assert P["perfect"]["usd_per_step"] == pytest.approx(0.001) and P["perfect"]["invalid_rate"] == 0.0
+    assert P["perfect"]["usd_per_step"] == pytest.approx(0.001) and P["perfect"]["gpu_usd_per_step"] == pytest.approx(0.002)
+    assert P["perfect"]["invalid_rate"] == 0.0
     d = sc["decision"]
     assert d["usable"] == ["perfect"] and d["best"] == "perfect" and d["pick"] == "perfect"
     assert d["persona_check"] is None and "pending" in d["steps"][-1]
@@ -402,6 +409,8 @@ def test_decision_rule_branches():
     b = _rows(es, lambda e: "scroll_to")
     kw = dict(n_boot=300, n_perm=5000)
     # best on a tie = the cheaper; the non-inferior-but-cheapest wins; a clearly worse cheap model is not eligible
+    meta = {"hi": _meta(0.002), "lo": _meta(0.001), "weak": _meta(0.0001), "bad": _meta(0.0001)}
+    kw["meta_by_model"] = meta
     sc = R.score_replay({"hi": perfect_hi, "lo": perfect_lo, "weak": weak}, {"B1": b, "B3": b, "B4": perfect_lo}, **kw)
     d = sc["decision"]
     assert d["usable"] == ["hi", "lo", "weak"] and d["best"] == "lo"
@@ -447,10 +456,10 @@ def test_real_sample_counts_match_a4(monkeypatch):
     monkeypatch.delenv("ECOSIM_OPERA_DIR", raising=False)
     L._cached.cache_clear()
     sp = L.split(_REAL)
-    s = R.build_sample(sp, write=False)  # asserts pool 21,565 and rare 561 for 44 test users
+    s = R.build_sample(sp, write=False)  # asserts pool 21,565 and rare 692 (A4 + back) for 44 test users
     c = s["counts"]["test"]
-    assert c["users"] == 44 and c["pool"] == 21565 and c["rare"] == 561 and c["uniform"] <= 880
-    assert c["by_type"]["leave"] + c["by_type"]["click_purchase"] >= 561
+    assert c["users"] == 44 and c["pool"] == 21565 and c["rare"] == 692 and c["uniform"] <= 880
+    assert c["by_type"]["back"] >= 131 and c["by_type"]["leave"] + c["by_type"]["click_purchase"] >= 561
     assert s["counts"]["tuning"]["users"] == 10
 
 
@@ -463,3 +472,76 @@ def test_merge_basis_can_follow_the_pool_counts():
     assert sc["mapping"]["back"] == "other" and sc["merge_basis"] == "pool counts" and "other" in sc["merged_classes"]
     assert sc["predictors"]["m"]["macro_recall"] == 1.0  # a rare type predicted for a rare type is right
     assert R.score_replay({"m": perfect}, {"B1": b, "B3": b}, n_boot=50, n_perm=200)["mapping"]["back"] == "back"
+
+
+def test_rule_4_uses_measured_gpu_cost_not_token_prices():
+    es = _synthetic()
+    cheap_tokens = _rows(es, lambda e: e["true"], usd=0.00001)   # cheap by token price, dear by GPU time
+    dear_tokens = _rows(es, lambda e: e["true"], usd=0.01)
+    b = _rows(es, lambda e: "scroll_to")
+    sc = R.score_replay({"a": cheap_tokens, "b": dear_tokens}, {"B1": b, "B3": b}, n_boot=100, n_perm=2000,
+                        meta_by_model={"a": _meta(0.005), "b": _meta(0.001)})
+    d = sc["decision"]
+    assert d["pick"] == "b" and d["usd_per_step"] == {"a": pytest.approx(0.005), "b": pytest.approx(0.001)}
+    assert d["token_usd_per_step"]["a"] < d["token_usd_per_step"]["b"]
+    assert sc["predictors"]["b"]["usd_per_step"] == pytest.approx(0.01)  # token price kept as a secondary column
+    assert "GPU $/step" in R.render_markdown(sc)
+
+
+@pytest.mark.parametrize("meta,why", [
+    (None, "no run sidecar"),
+    (_meta(0.001, in_flight=15.9), "below 16"),
+    ({**_meta(0.001), "gpu_usd_per_second": None}, "lacks the GPU rate"),
+])
+def test_rule_4_refused_without_a_valid_sidecar(meta, why):
+    es = _synthetic()
+    m = _rows(es, lambda e: e["true"])
+    b = _rows(es, lambda e: "scroll_to")
+    sc = R.score_replay({"m": m}, {"B1": b, "B3": b, "B4": b}, n_boot=100, n_perm=2000,
+                        meta_by_model={"m": meta} if meta else None)
+    d = sc["decision"]
+    assert d["usable"] == ["m"] and d["eligible"] == ["m"] and d["pick"] is None
+    assert why in d["cost_problems"]["m"] and d["persona_check"] is None
+    assert "rule 4 not applied" in d["result"] and "NOT applied" in " ".join(d["steps"])
+
+
+def test_report_holds_no_user_or_session_ids():
+    es = _synthetic()
+    for e in es:
+        e["user_id"] = f"USER-{e['user_id']}-secret"
+        e["session_id"] = f"SESSION-{e['session_id']}-secret"
+        e["key"] = f"{e['session_id']}:{e['index']}"
+    m = _rows(es, lambda e: e["true"])
+    b = _rows(es, lambda e: "scroll_to")
+    sc = R.score_replay({"m": m}, {"B1": b, "B3": b}, n_boot=50, n_perm=500, meta_by_model={"m": _meta(0.001)})
+    text = R.render_markdown(sc) + json.dumps(sc, default=str)
+    assert "secret" not in text and "USER-" not in text and "SESSION-" not in text
+    assert R.LICENCE in text
+
+
+def test_meta_sidecar_written_accumulated_and_pins_the_prompt(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+    out = tmp_path / "res" / "m-full.jsonl"
+    kw = dict(model="m", variant="full", out_path=out, prompt_commit="abc1234", concurrency=16, sample_hash="h1",
+              gpu_type="H100", gpu_usd_per_second=0.001)
+    R.run_replay(es[:5], llm=FakeLLM(delay=0.1), **kw)
+    meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
+    assert meta["model"] == "m" and meta["variant"] == "full" and meta["prompt_commit"] == "abc1234"
+    assert meta["sample_hash"] == "h1" and meta["gpu_type"] == "H100" and meta["gpu_usd_per_second"] == 0.001
+    assert meta["steps"] == 5 and meta["wall_seconds"] > 0 and 0 < meta["mean_in_flight"] <= 16
+    assert meta["licence"] == L.LICENCE and len(meta["runs"]) == 1
+    R.run_replay(es, llm=FakeLLM(), **kw)  # resume: steps and wall time accumulate
+    meta2 = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
+    assert meta2["steps"] == len(es) and len(meta2["runs"]) == 2 and meta2["wall_seconds"] > meta["wall_seconds"]
+    with pytest.raises(ValueError):  # another prompt commit may not resume this run
+        R.run_replay(es, llm=FakeLLM(), **{**kw, "prompt_commit": "def5678"})
+    with pytest.raises(ValueError):
+        R.run_replay(es, llm=FakeLLM(), **{**kw, "sample_hash": "other"})
+
+
+def test_back_is_in_the_rare_set(opera, monkeypatch):
+    assert "back" in R.RARE_TYPES
+    monkeypatch.setattr(R, "UNIFORM_PER_USER", 0)
+    a = R.build_sample(_split(), write=False)
+    got = {e["true"] for e in a["test"] + a["tuning"]}
+    assert got == {"leave", "click_purchase", "back"} and all(e["tags"] == ["rare"] for e in a["test"] + a["tuning"])

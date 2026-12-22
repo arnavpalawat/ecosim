@@ -59,7 +59,7 @@ LABEL = "OPeRA, 54 Amazon shoppers, research data; step-level prediction under t
 LICENCE = _loader.LICENCE
 SAMPLE_SEED = 20261222
 UNIFORM_PER_USER = 20
-RARE_TYPES = ("leave", "click_purchase")
+RARE_TYPES = ("leave", "click_purchase", "back")  # A5: `back` joins the rare set (5 sampled steps carried 1/6 of macro recall)
 TARGET_TYPES = ("click_other", "click_purchase", "search")  # true steps that name an element
 MAX_TOKENS = 700
 DECODE_SEED = SAMPLE_SEED
@@ -67,7 +67,7 @@ PURCHASE_CEILING = 0.119  # A4: share of true purchase clicks with no element in
 INTERVAL_NOTE = "95% nominal; about 91% coverage in simulation (A3)"
 _COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 _LIGHT = ("action_type", "navigation_type", "click_type", "semantic_id", "target", "input_text")
-A4_TEST = {"pool": 21565, "rare": 561, "uniform_max": 880}
+A4_TEST = {"pool": 21565, "rare": 561 + 131, "uniform_max": 880}  # 561 leave + purchase (A4) + 131 back (A5)
 
 
 # =============================================================================================== sample
@@ -120,10 +120,10 @@ def _counts(entries: list[dict], pool_n: int, users: int, pool_types: dict | Non
 def build_sample(split: dict, seed: int = SAMPLE_SEED, *, data_dir=None, write: bool = True, check: bool = True) -> dict:
     """The pre-registered Test 1 sample for the test users, and the same procedure for the tuning users.
 
-    <= 20 uniformly random mapped steps per user (all if fewer), plus every ``leave`` and ``click_purchase`` step,
+    <= 20 uniformly random mapped steps per user (all if fewer), plus every ``leave``, ``click_purchase`` and ``back`` step,
     de-duplicated and tagged. Deterministic given ``split``. Also stores the baselines' fit (tuning users' whole step
     pool). Written to ``<data_dir>/test1_sample.json`` (local, labelled, hashed). With 44 test users the A4 counts are
-    asserted (pool 21,565; rare 561; uniform <= 880)."""
+    asserted (pool 21,565; rare 692 = 249 leave + 312 purchase + 131 back; uniform <= 880)."""
     d = Path(data_dir) if data_dir else _loader.default_data_dir()
     by_user = _sessions_by_user(data_dir)
     result: dict[str, Any] = {"licence": LICENCE, "label": LABEL, "seed": seed, "split_hash": split["hash"]}
@@ -288,14 +288,18 @@ def default_out_path(model: str, variant: str, root="results/test1") -> Path:
 
 def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_path, concurrency: int = 32, meter=None,
                allocation: str | None = None, prompt_commit: str | None = None, data_dir=None,
-               allow_low_concurrency: bool = False, max_consecutive_failures: int = 20) -> dict:
+               allow_low_concurrency: bool = False, max_consecutive_failures: int = 20, gpu_type: str | None = None,
+               gpu_usd_per_second: float | None = None, sample_hash: str | None = None) -> dict:
     """Replay ``sample`` entries, appending one JSON line per step to ``out_path``.
 
     Refuses to start without ``prompt_commit`` (a git hash; the lead records it in the pre-registration section 9
     first) and, unless ``allow_low_concurrency``, with ``concurrency`` < 16 (A2). Resumes: step keys already in
     ``out_path`` are skipped. Stops cleanly on ``BudgetExceeded`` or after ``max_consecutive_failures`` transport
     failures; returns {"total", "done_before", "written", "failed", "remaining", "stopped", "failures"}. Every start is
-    logged to ``<out_path>.log.jsonl``."""
+    logged to ``<out_path>.log.jsonl``. The run's wall seconds, steps and mean calls in flight accumulate in the
+    sidecar ``<out_path stem>.meta.json`` (with the GPU type and $/GPU-second the caller passes): ``score_replay``
+    turns them into the measured $/step of decision rule 4. Resuming under a different prompt commit or sample is
+    refused."""
     if not prompt_commit or not _COMMIT.match(prompt_commit):
         raise ValueError("pass --prompt-commit: the git hash of the frozen prompt (7-40 hex digits)")
     if concurrency < 16 and not allow_low_concurrency:
@@ -303,12 +307,25 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     log = out.with_name(out.name + ".log.jsonl")
+    meta_path = out.with_suffix(".meta.json")
+    meta = json.loads(meta_path.read_text()) if meta_path.exists() else None
+    if meta and (meta.get("prompt_commit") != prompt_commit or meta.get("sample_hash") != sample_hash):
+        raise ValueError(f"{meta_path} was written under another prompt commit or sample: prompts and settings are "
+                         "frozen for a run. Start a new output file (move the old one aside).")
     done = {r["key"] for r in load_rows(out)}
     todo = [e for e in sample if e["key"] not in done]
     _append(log, {"event": "resume" if done else "start", "t": time.time(), "prompt_commit": prompt_commit,
                   "model": model, "variant": variant, "allocation": allocation, "total": len(sample),
                   "done": len(done), "todo": len(todo), "concurrency": concurrency, "licence": LICENCE})
     state = {"written": 0, "failed": 0, "consec": 0, "stopped": None, "failures": []}
+    fl = {"cur": 0, "t": time.monotonic(), "area": 0.0}
+
+    def flight(delta: int) -> None:  # time-weighted calls in flight (event loop thread only)
+        now = time.monotonic()
+        fl["area"] += fl["cur"] * (now - fl["t"])
+        fl["t"], fl["cur"] = now, fl["cur"] + delta
+
+    t_start = time.monotonic()
     surveys = _survey_map(data_dir) if variant == "full" and todo else {}
     by_session: dict[str, list[dict]] = {}
     for e in todo:
@@ -352,6 +369,7 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
                     return
                 if stop.is_set():
                     continue
+                flight(+1)
                 try:
                     row = await loop.run_in_executor(call_pool, lambda: call_step(
                         it, llm=llm, model=model, variant=variant, meter=meter, allocation=allocation,
@@ -369,6 +387,8 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
                     if state["consec"] >= max_consecutive_failures:
                         state["stopped"] = state["stopped"] or "infrastructure: too many consecutive failures"
                         stop.set()
+                finally:
+                    flight(-1)
 
         try:
             await asyncio.gather(producer(), *(consumer() for _ in range(concurrency)))
@@ -377,6 +397,20 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
             call_pool.shutdown(wait=True)
 
     asyncio.run(main())
+    wall = time.monotonic() - t_start
+    run = {"t": time.time(), "wall_seconds": wall, "steps": state["written"],
+           "mean_in_flight": fl["area"] / wall if wall > 0 else 0.0, "concurrency": concurrency,
+           "stopped": state["stopped"]}
+    runs = (meta["runs"] if meta else []) + [run]
+    tw = sum(r["wall_seconds"] for r in runs)
+    new_meta = {"licence": LICENCE, "model": model, "variant": variant, "prompt_commit": prompt_commit,
+                "sample_hash": sample_hash, "gpu_type": gpu_type, "gpu_usd_per_second": gpu_usd_per_second,
+                "wall_seconds": tw, "steps": sum(r["steps"] for r in runs),
+                "mean_in_flight": (sum(r["mean_in_flight"] * r["wall_seconds"] for r in runs) / tw) if tw else 0.0,
+                "runs": runs}
+    tmp = meta_path.with_suffix(f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(new_meta, indent=1))
+    os.replace(tmp, meta_path)
     summary = {"total": len(sample), "done_before": len(done), "written": state["written"], "failed": state["failed"],
                "remaining": len(todo) - state["written"], "stopped": state["stopped"],
                "failures": state["failures"][:20]}
@@ -506,13 +540,18 @@ def _compare(items_a, items_b, n_perm, seed, alternative="greater") -> dict:
 
 def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list[dict]], *, n_boot: int = 10000,
                  n_perm: int = 10000, seed: int = SAMPLE_SEED, alpha: float = 0.05, margin: float = 0.03,
-                 decision_level: float = 0.975, merge_counts: dict | None = None) -> dict:
+                 decision_level: float = 0.975, merge_counts: dict | None = None,
+                 meta_by_model: dict[str, dict] | None = None) -> dict:
     """Score every predictor on the steps they all have, and apply the section 3 decision rule (with A3's levels).
 
     ``rows_by_model``: LLM replay rows keyed by model name. ``baselines``: B0-B3 rows (``baselines.baseline_rows``) and,
     when it has been run, ``"B4"`` (the picked model with variant ``no_persona``). Macro recall is over the six
     classes, pooled over uniform plus rare steps; intervals are cluster-BCa over users; model comparisons are the
     paired-swap permutation test; the decision rule uses a one-sided ``decision_level`` BCa bound (A3: 97.5%).
+
+    ``meta_by_model`` is each model's run sidecar (``run_replay``). Rule 4's cost is the measured GPU cost per step,
+    ``gpu_usd_per_second x wall_seconds / steps``; it is refused (and reported) for a model with no sidecar, no GPU
+    rate, or a mean in-flight below 16 (A2). The token-price $/step stays as a secondary column.
 
     ``merge_counts`` ({type: true steps}) decides the rare-type merge (fewer than 20 -> ``other``). A4 reports it on
     the whole test step pool (no class under 20); the sample itself has fewer ``back`` steps. Pass the pool counts
@@ -531,11 +570,31 @@ def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list
                                                      for r in rows if r.get("prompt_commit")}),
                            "predictors": {n: {k: v for k, v in m.items() if not k.startswith("_")}
                                           for n, m in met.items()}}
-    out["decision"] = _decide(list(rows_by_model), met, baselines, n_boot, n_perm, seed, alpha, margin, decision_level)
+    gpu = {m: gpu_cost(meta_by_model.get((m)) if meta_by_model else None) for m in rows_by_model}
+    for m in rows_by_model:
+        out["predictors"][m]["gpu_usd_per_step"] = gpu[m]["usd_per_step"]
+        out["predictors"][m]["mean_in_flight"] = gpu[m]["mean_in_flight"]
+    out["decision"] = _decide(list(rows_by_model), met, baselines, n_boot, n_perm, seed, alpha, margin, decision_level,
+                              gpu)
     return out
 
 
-def _decide(models, met, baselines, n_boot, n_perm, seed, alpha, margin, level) -> dict:
+def gpu_cost(meta: dict | None) -> dict:
+    """{"usd_per_step", "mean_in_flight", "problem"} from a run sidecar. ``usd_per_step`` is None (and ``problem``
+    says why) when the sidecar is missing or incomplete, or the run kept fewer than 16 calls in flight on average."""
+    if not meta:
+        return {"usd_per_step": None, "mean_in_flight": None, "problem": "no run sidecar (.meta.json)"}
+    flight = meta.get("mean_in_flight")
+    rate, wall, steps = meta.get("gpu_usd_per_second"), meta.get("wall_seconds"), meta.get("steps")
+    if rate is None or not wall or not steps:
+        return {"usd_per_step": None, "mean_in_flight": flight, "problem": "sidecar lacks the GPU rate, wall time or steps"}
+    if flight is None or flight < 16:
+        return {"usd_per_step": None, "mean_in_flight": flight,
+                "problem": f"mean calls in flight {flight if flight is None else round(flight, 1)} is below 16 (A2)"}
+    return {"usd_per_step": rate * wall / steps, "mean_in_flight": flight, "problem": None}
+
+
+def _decide(models, met, baselines, n_boot, n_perm, seed, alpha, margin, level, gpu) -> dict:
     d: dict[str, Any] = {"alpha": alpha, "margin": margin, "level": level, "steps": []}
     if not models:
         d["result"] = "no model rows given"
@@ -555,11 +614,13 @@ def _decide(models, met, baselines, n_boot, n_perm, seed, alpha, margin, level) 
     d["steps"].append(f"1 usable: beat B1 and B3 on macro recall, Holm over {len(tests)} tests at alpha {alpha}: "
                       f"{usable or 'none'}")
     d["macro_recall"] = {m: met[m]["macro_recall"] for m in models}
-    d["usd_per_step"] = {m: met[m]["usd_per_step"] for m in models}
+    d["usd_per_step"] = {m: gpu[m]["usd_per_step"] for m in models}
+    d["token_usd_per_step"] = {m: met[m]["usd_per_step"] for m in models}
     if not usable:
         d["result"] = "stop and report: no model is usable"
         return d
-    best = max(usable, key=lambda m: (round(met[m]["macro_recall"], 12), -met[m]["usd_per_step"]))
+    cost = lambda m: gpu[m]["usd_per_step"] if gpu[m]["usd_per_step"] is not None else met[m]["usd_per_step"]
+    best = max(usable, key=lambda m: (round(met[m]["macro_recall"], 12), -cost(m)))
     d["best"] = best
     d["steps"].append(f"2 best: {best} (highest macro recall among usable; a tie goes to the cheaper)")
     ni = {}
@@ -575,9 +636,19 @@ def _decide(models, met, baselines, n_boot, n_perm, seed, alpha, margin, level) 
     d["eligible"] = eligible
     d["steps"].append(f"3 eligible: lower {level:.1%} one-sided BCa bound of (model - best) above -{margin:.0%}: "
                       f"{eligible}")
-    pick = min(eligible, key=lambda m: (met[m]["usd_per_step"], -met[m]["macro_recall"]))
+    problems = {m: gpu[m]["problem"] for m in eligible if gpu[m]["problem"]}
+    if problems:
+        d["pick"] = None
+        d["cost_problems"] = problems
+        d["steps"].append("4 pick: NOT applied, no valid measured cost: "
+                          + "; ".join(f"{m}: {p}" for m, p in problems.items()))
+        d["steps"].append("5 persona check: pending (no pick)")
+        d["persona_check"] = None
+        d["result"] = f"rules 1-3 done (eligible: {eligible}); rule 4 not applied: no valid measured cost"
+        return d
+    pick = min(eligible, key=lambda m: (gpu[m]["usd_per_step"], -met[m]["macro_recall"]))
     d["pick"] = pick
-    d["steps"].append(f"4 pick: cheapest eligible by measured $/step: {pick}")
+    d["steps"].append(f"4 pick: cheapest eligible by measured GPU $/step: {pick}")
     if "B4" in baselines:
         c = _compare(met[pick]["_items"], met["B4"]["_items"], n_perm, seed)
         c["keep_persona"] = bool(c["p"] < alpha)
@@ -615,13 +686,14 @@ def render_markdown(score: dict, title: str = "Test 1 report") -> str:
          "Invalid output counts as wrong. Intervals: " + INTERVAL_NOTE + ".",
          f"Prompt commit(s): {', '.join(score['prompt_commits']) or 'n/a (baselines only)'}", "",
          "## Primary: macro recall over six classes", "",
-         "| Predictor | Macro recall | 95% CI | Uniform accuracy | 95% CI | Invalid | $/step | s/step |",
-         "|---|---|---|---|---|---|---|---|"]
+         "| Predictor | Macro recall | 95% CI | Uniform accuracy | 95% CI | Invalid | GPU $/step (rule 4) | token-price $/step | mean in flight | s/step |",
+         "|---|---|---|---|---|---|---|---|---|---|"]
     for n in names:
         p = P[n]
         L.append(f"| {n} | {_f(p['macro_recall'])} | {_f(p['macro_recall_ci95'][0])} to {_f(p['macro_recall_ci95'][1])} | "
                  f"{_f(p['uniform_accuracy'])} | {_f(p['uniform_accuracy_ci95'][0])} to {_f(p['uniform_accuracy_ci95'][1])} | "
-                 f"{_f(p['invalid_rate'])} | {_usd(p['usd_per_step'])} | {_f(p['seconds_per_step'], False, 2)} |")
+                 f"{_f(p['invalid_rate'])} | {_usd(p.get('gpu_usd_per_step'))} | {_usd(p['usd_per_step'])} | "
+                 f"{_f(p.get('mean_in_flight'), False, 1)} | {_f(p['seconds_per_step'], False, 2)} |")
     thin = [f"{c} (n={v['support']})" for c, v in P[names[0]]["recall_by_class"].items() if v["support"] < 20] if names else []
     L += ["", f"Merged into `other` (fewer than 20 true steps, counted on the {score['merge_basis']}): "
           + (", ".join(c for c, m in score["mapping"].items() if m != c) or "none"),
@@ -668,6 +740,7 @@ def render_markdown(score: dict, title: str = "Test 1 report") -> str:
               for m, v in d["noninferiority"].items()]
         L += [""]
     if d.get("usd_per_step"):
-        L += ["Measured $/step: " + ", ".join(f"{m} {_usd(c)}" for m, c in d["usd_per_step"].items()), ""]
+        L += ["Measured GPU $/step (wall seconds x GPU rate / steps): "
+              + ", ".join(f"{m} {_usd(c)}" for m, c in d["usd_per_step"].items()), ""]
     L += [f"- {s}" for s in d["steps"]] + ["", f"**Result: {d['result']}**", ""]
     return "\n".join(L)

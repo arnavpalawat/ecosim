@@ -70,7 +70,10 @@ def cmd_run(a) -> int:
     meter = Meter()
     summary = R.run_replay(entries, llm=llm, model=a.model, variant=a.variant, out_path=out,
                            concurrency=a.concurrency, meter=meter, allocation=a.allocation, prompt_commit=commit,
-                           allow_low_concurrency=a.limit is not None and a.limit < 16)
+                           allow_low_concurrency=a.limit is not None and a.limit < 16, gpu_type=a.gpu_type,
+                           gpu_usd_per_second=(a.gpu_usd_per_hour if a.gpu_usd_per_hour is not None
+                                               else meter.prices.gpu_usd_per_hour) / 3600.0,
+                           sample_hash=s["hash"])
     t = meter.totals()[a.allocation]
     print(json.dumps({k: v for k, v in summary.items() if k != "failures"}))
     for f in summary["failures"][:5]:
@@ -88,8 +91,11 @@ def cmd_score(a) -> int:
     entries = s[a.sample]
     keys = {e["key"] for e in entries}
     rd = _results_dir(a.sample)
-    models = {}
+    models, meta = {}, {}
     for m in a.models:
+        mp = R.default_out_path(m, "full", rd).with_suffix(".meta.json")
+        if mp.exists():
+            meta[m] = json.loads(mp.read_text())
         rows = [r for r in R.load_rows(R.default_out_path(m, "full", rd)) if r["key"] in keys]
         if not rows:
             print(f"no rows for {m}")
@@ -102,7 +108,7 @@ def cmd_score(a) -> int:
         if rows:
             base["B4"] = rows
     sc = R.score_replay(models, base, n_boot=a.n_boot, n_perm=a.n_perm,
-                        merge_counts=s["counts"][a.sample]["pool_by_type"] or None)
+                        merge_counts=s["counts"][a.sample]["pool_by_type"] or None, meta_by_model=meta)
     md = R.render_markdown(sc, title=f"Test 1 report ({a.sample} users)")
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +132,9 @@ def main(argv=None) -> int:
     r.add_argument("--allocation", required=True, choices=["test1-dev", "test1-runs", "reserve"])
     r.add_argument("--concurrency", type=int, default=32)
     r.add_argument("--prompt-commit", default=None, help="git hash of the frozen prompt (required for --sample test)")
+    r.add_argument("--gpu-type", default="H100", help="recorded in the run sidecar")
+    r.add_argument("--gpu-usd-per-hour", type=float, default=None,
+                   help="GPU price for rule 4's measured cost (default: the meter's, ECOSIM_GPU_USD_PER_HOUR)")
     r.add_argument("--out", default=None)
     r.set_defaults(fn=cmd_run)
     c = sub.add_parser("score", help="tables, baselines and the decision rule from the result files")

@@ -8,12 +8,13 @@ Authority: `docs/PREREGISTRATION.md` section 3 and amendments A1 to A4. Code: `e
 ## What the harness does
 
 - **Sample** (`ecosim_replay.py sample`, about 70 s of CPU): for each user, up to 20 uniformly random mapped steps
-  (`random.Random("20261222|<user>")`), plus every `leave` and `click_purchase` step, de-duplicated and tagged
+  (`random.Random("20261222|<user>")`), plus every `leave`, `click_purchase` and `back` step (the rare set; `back` was added because its 5 sampled steps would have carried a sixth of macro recall), de-duplicated and tagged
   `uniform` and/or `rare`. Written to `data/opera/test1_sample.json` (local, licence label, hash). It also stores the
   baselines' fit (transition counts over the **tuning users'** whole step pool).
-  Real counts: **test users 44: pool 21,565 steps, uniform 845, rare 561, overlap 35, total 1,371.** Tuning users
-  10: pool 3,184, uniform 196, rare 133, total 319. (A4's "about 1,441" assumed 880 uniform steps; some users have fewer
-  than 20 steps.) The A4 counts are asserted when the sample is built.
+  Real counts: **test users 44: pool 21,565 steps, uniform 845, rare 692 (249 leave + 312 purchase + 131 back), overlap
+  40, total 1,497.** Tuning users 10: pool 3,184, uniform 196, rare 153, overlap 10, total 339. (Some users have fewer
+  than 20 steps, so uniform is below 880.) The pool and rare counts are asserted when the sample is built. Sample hash
+  `ad5521987c80...` (in `data/opera/test1_sample.json`).
 - **One step**: persona from the user's survey (`from_survey`; none when the survey is empty), the true history
   (`history_items`), the true page through the reader at the **8,000-token cap**, `build_messages` with no previous
   state, `step_schema` (static mode, `can_go_back` = "there is earlier history"), greedy, `max_tokens` 700, then
@@ -52,14 +53,14 @@ PY=/path/to/.venv/bin/python
    then `score --sample tuning --models qwen3-8b`. Inspect invalid-output rate and the per-class table; change the
    prompt (`ecosim/cognition/prompts.py` is outside this lane: the lead edits it); repeat. To rerun after a prompt
    change, move the old file aside (`results/test1-dev/<label>-full.jsonl`), since a resume skips finished keys.
-   A full tuning pass is 319 steps, about $0.29 (arithmetic below), so about three full passes fit in $1.
+   A full tuning pass is 339 steps, about $0.29 (arithmetic below), so about three full passes fit in $1.
 4. **Freeze.** Commit the prompt and settings. Record the commit hash in `docs/PREREGISTRATION.md` section 9 (and the
    measured cost per step, any scope cut). Only then run the test users.
 5. **Test runs**, allocation `test1-runs` ($5), one model at a time (serve the model first, below). The sample is
-   the same 1,371 steps for each:
+   the same 1,497 steps for each. Pass the GPU type and price so the run sidecar can cost the run (rule 4):
    ```
-   $PY ecosim_replay.py run --model qwen3-30b-a3b --variant full --sample test --allocation test1-runs --prompt-commit <hash>
-   $PY ecosim_replay.py run --model qwen3-8b      --variant full --sample test --allocation test1-runs --prompt-commit <hash>
+   $PY ecosim_replay.py run --model qwen3-30b-a3b --variant full --sample test --allocation test1-runs --prompt-commit <hash> --gpu-type H100 --gpu-usd-per-hour 4.29
+   $PY ecosim_replay.py run --model qwen3-8b      --variant full --sample test --allocation test1-runs --prompt-commit <hash> --gpu-type <type> --gpu-usd-per-hour <price>
    ```
    Outputs: `results/test1/<label>-full.jsonl`. The label is only a file name: `ECOSIM_LLM_MODEL` selects the
    model served. Do not change prompts or settings between the runs.
@@ -80,22 +81,24 @@ more) and generates about 300 completion tokens (A2's measurement; `max_tokens` 
 - Per step, nothing cached (pages differ from step to step, so only the short system prefix is shared; this is the
   conservative figure): 8,000 x $0.10/M = $0.00080, plus 300 x $0.40/M = $0.00012, total **$0.00092**. With the
   roughly 700 extra tokens: $0.00098.
-- **Test run: 1,371 steps.** One model: 1,371 x $0.00092 = $1.26 (to $1.34).
-- **Three runs** (two models plus B4): 4,113 calls, 4,113 x $0.00092 = **$3.78** (to $4.03 at 8,700 tokens). This is inside the $5
-  `test1-runs` allocation, with about $1 of headroom. A3 estimated about $4 for 1,436 x 3 runs; the sample is smaller
-  than that.
-- **Dev:** 319 tuning steps x $0.00092 = $0.29 per full pass; a 50-step smoke is $0.05.
+- **Test run: 1,497 steps.** One model: 1,497 x $0.00092 = $1.38 (to $1.47 at $0.00098).
+- **Three runs** (two models plus B4): 4,491 calls, 4,491 x $0.00092 = **$4.13** (to $4.40 at 8,700 tokens). This is inside the $5
+  `test1-runs` allocation, with $0.60 to $0.87 of headroom (A3 estimated about $4 for 1,436 x 3 runs).
+- **Dev:** 339 tuning steps x $0.00092 = $0.31 per full pass; a 50-step smoke is $0.05.
 - **Does it project over $5? No.** If a measured cost does come in over, the A1 fallback order applies, each step
-  recorded in section 9 before running: uniform sample 20 to 15 steps per user (about 211 fewer steps, about 15%
-  off, estimated from the per-user pool sizes), then 10; then cap the rare set at 300 steps at random with the split
+  recorded in section 9 before running: uniform sample 20 to 15 steps per user (about 200 fewer steps, about 14%
+  off), then 10; then cap the rare set at 300 steps at random with the split
   seed; then stop and ask the human.
 - **Not in these figures:** GPU cold starts and idle time (about $0.16 per cold start, charged to the `reserve`
   allocation by the runner, not by `run`). Two models mean at least two bring-ups.
-- **Flag for the lead: the meter charges the same per-token prices for every model.** Rule 4 picks "the cheapest
-  eligible by measured $/step". With identical prices the $/step difference between Qwen3-8B and the 30B comes only
-  from token counts, which are nearly equal, so the pick would be driven by noise. Before the test runs, set
-  per-model prices through `ECOSIM_PRICE_PROMPT`, `ECOSIM_PRICE_CACHED`, `ECOSIM_PRICE_COMPLETION` (calibrated from
-  each model's GPU $/hour and measured tokens per hour) and record them in section 9. This is a pre-registration decision, not mine.
+- **Rule 4's cost is the measured GPU cost, not the token price.** `run_replay` writes a sidecar
+  `results/test1/<label>-<variant>.meta.json` (model, variant, prompt commit, sample hash, GPU type, $/GPU-second you
+  pass with `--gpu-type` and `--gpu-usd-per-hour`, wall seconds, steps, mean calls in flight; it accumulates over
+  resumes and refuses a resume under another commit or sample). `score` computes each model's
+  **$/step = GPU $/s x wall seconds / steps** and picks the cheapest eligible model by it. It **refuses to apply rule 4**
+  (and says why in the report) if a model's sidecar is missing, lacks the GPU rate, or shows a mean in-flight below 16.
+  Token-price $/step stays as a secondary column. Wall time includes prep and ramp-up; that is intended. Pass the
+  real GPU price of each model's deployment (an 8B on a smaller GPU costs less per second).
 
 ## Serving Qwen3-8B with `scripts/modal_vllm.py`
 
@@ -104,13 +107,16 @@ more) and generates about 300 completion tokens (A2's measurement; `max_tokens` 
   for 8,000-token prompts. I confirmed both pages exist and are under `Qwen`; the pages do not say "official" in words,
   so verify the organization badge yourself. The existing script serves FP8 for the 30B, so `-FP8` is the closest match
   for like-for-like prefill speed; either is acceptable if recorded in section 9.
-- **Non-thinking mode.** Qwen3-8B is a hybrid model. The card says `enable_thinking=False` is a hard switch: no
-  `<think>` block. `scripts/modal_vllm.py` does **not** pass it, and `llm_client.complete` sends no
-  `chat_template_kwargs`. Options (the script is outside this lane; I did not edit it):
+- **Non-thinking mode (required).** Qwen3-8B is a hybrid model. The card says `enable_thinking=False` is a hard switch: no
+  `<think>` block. **Qwen3-8B must run with thinking off**, either by the client env var
+  `export ECOSIM_LLM_EXTRA_BODY='{"chat_template_kwargs": {"enable_thinking": false}}'` (a JSON object merged into every
+  request; never logged; the client's own fields win) or by the server flag below. `scripts/modal_vllm.py` does not pass
+  it (not edited). **The lead verifies this on the live server during the tuning-user dev run:** a visible check, no
+  `<think>` text in the output and completion tokens about the same as the 30B's (`completion_tokens` in the rows). Options:
   1. Add `"--default-chat-template-kwargs", '{"enable_thinking": false}'` to the `vllm serve` command in `serve()`
      (documented in vLLM's reasoning-outputs docs for Qwen3, per search results; check that vLLM 0.35.0 accepts it
      with `--help` before the run). This is the clean way.
-  2. Without it, the JSON-schema constraint (`response_format`) forces the first token to start the JSON object, so no
+  2. Without either, the JSON-schema constraint (`response_format`) forces the first token to start the JSON object, so no
      `<think>` text can be emitted; but the template would still be in thinking mode, which is not the pre-registered
      "non-thinking mode". Prefer option 1.
 - Deploy: `ECOSIM_VLLM_MODEL=Qwen/Qwen3-8B-FP8 ECOSIM_VLLM_MAX_LEN=16384 python -m modal deploy scripts/modal_vllm.py`
@@ -134,14 +140,13 @@ more) and generates about 300 completion tokens (A2's measurement; `max_tokens` 
 
 ## Decisions and tensions to know about
 
-- **`back` has only 5 true steps in the test sample** (pool: 131; the sample takes up to 20 uniform steps per user, and
-  scrolling is 78% of the pool). The merge into `other` is decided on the pool counts (as A4 reports: no class under
-  20), so `back` stays a class, but its recall rests on 5 steps and carries a sixth of the primary metric. `search` has
-  25. The report lists classes with under 20 scored steps. If the lead wants the merge decided on the sample instead,
-  `back` merges into `other`; that needs a section 9 entry before the run. `score` takes the pool basis by default
-  from the CLI (`merge_counts`).
+- **`back` joined the rare set (lead's decision, A5).** All 131 test-pool `back` steps are in the sample (the
+  sample has 5 from uniform draws otherwise), so its recall rests on 131 steps. `search` has 25 scored steps; the
+  report lists any class under 20. The merge into `other` is decided on the pool counts, as A4 reports (none).
 - Baselines B1 and B3 predict `scroll_to` for every step on tuning users (B3's table never overtakes the 78% scroll
   prior), so B3 equals B1 in practice. The usable rule still tests both.
 - B2 on a session's first step predicts B1's type.
-- Results files carry session and user ids (opaque UUIDs). Treat `results/test1*/` as derived OPeRA data: do not commit
-  until the lead says so.
+- **Derived rows stay local.** Result files carry opaque session and user ids, so `.gitignore` excludes
+  `results/test1/*.jsonl`, `results/test1/*.meta.json` and `results/test1-dev/`. Only the aggregate report
+  (`results/test1/report.md` and `report.json`: counts and rates, no user or session ids; a test checks this) is meant to
+  be committed.
