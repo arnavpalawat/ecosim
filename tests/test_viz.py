@@ -709,6 +709,19 @@ def test_reader_layout_maps_to_a_valid_page():
     assert schema.check_pages(doc) == []
 
 
+def test_reader_sections_without_a_heading_are_labelled_by_their_tag():
+    from ecosim.visualization.from_reader import page_from_observation
+    obs = reader_obs()
+    obs["sections"][0]["tag"], obs["sections"][1]["tag"] = "header", "nav"
+    obs["sections"][2]["tag"], obs["sections"][3]["tag"] = "main", "section"
+    obs["sections"][3]["heading"] = ""
+    labels = {s["name"]: s.get("label") for s in page_from_observation(obs, page_hash="sha256:x")["sections"]}
+    assert labels == {"s-00000001": "(header)", "s-00000002": "(navigation)", "s-00000003": "Dune Gradient Print",
+                      "s-00000004": None}   # a headingless <section> has no better name than its id
+    assert all(s.get("label") is None or s["label"] for s in
+               page_from_observation(reader_obs(), page_hash="sha256:x")["sections"])  # no tag field: as before
+
+
 def test_reader_changed_ids_and_edit_are_carried():
     from ecosim.visualization.from_reader import page_from_observation
     pg = page_from_observation(reader_obs(), page_hash="sha256:page-b", edit="price-above-fold",

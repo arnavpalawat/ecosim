@@ -28,6 +28,10 @@ def _as_dict(obs: Any) -> dict:
     raise ValueError("expected a page reader Observation or its to_dict() output")
 
 
+# A section with no heading is named by its container tag, in the words the reader's own text uses (decision 0018).
+_TAG_LABELS = {"header": "(header)", "nav": "(navigation)", "footer": "(footer)", "dialog": "(dialog)"}
+
+
 def _text(e: dict) -> str:
     """What the viewer prints for an element: its accessible name, plus the current value for selects and inputs."""
     name, value = e.get("name") or "", e.get("value")
@@ -40,10 +44,11 @@ def page_from_observation(obs: Any, *, page_hash: str, edit: str | None = None,
                           changed_ids: Iterable[str] = (), screenshot: str | None = None) -> dict:
     """One page layout for pages.json, from a layout-mode Observation of the whole page.
 
-    Sections become {name: section id, label: heading, y: y_top, height: y_bottom - y_top}, sorted by y with an
-    enclosing section before the sections nested in it. Elements keep their reader id, role and box. Sections with no
-    height (nothing to draw) are left out together with their elements. Raises ValueError for a static-mode
-    Observation (it has no geometry) or when the result breaks the viewer contract.
+    Sections become {name: section id, label: heading (or the container tag when there is none), y: y_top,
+    height: y_bottom - y_top}, sorted by y with an enclosing section before the sections nested in it. Elements
+    keep their reader id, role and box. Sections with no height (nothing to draw) are left out together with their
+    elements. Raises ValueError for a static-mode Observation (it has no geometry) or when the result breaks the
+    viewer contract.
     """
     o = _as_dict(obs)
     if o.get("mode") != "layout":
@@ -66,8 +71,9 @@ def page_from_observation(obs: Any, *, page_hash: str, edit: str | None = None,
         if top is None or bottom is None or bottom <= top:
             continue
         sec: dict[str, Any] = {"name": s["id"], "y": top, "height": bottom - top}
-        if s.get("heading"):
-            sec["label"] = s["heading"]
+        label = s.get("heading") or _TAG_LABELS.get(s.get("tag") or "")
+        if label:
+            sec["label"] = label
         sec["elements"] = by_section.get(s["id"], [])
         sections.append(sec)
     sections.sort(key=lambda s: (s["y"], -s["height"]))
