@@ -1,26 +1,36 @@
 # Viewer handoff: real data into the crowd viewer
 
-Schema version `0.2-draft`, **proposed** (decision 0015). The lead freezes names at 2.4 with the human's OK.
+The viewer reads one folder with two files, plus any images `pages.json` points to. It only reads and validates.
 
-The viewer reads one folder with two files, plus any images `pages.json` points to. The viewer only reads and
-validates. It never writes real logs: there is one producer, 2.4's `ecosim/simulation/episode_logger.py`.
+- `sessions.jsonl` is the real session log: format `docs/logs.md` (schema `1.0`), one writer
+  (`ecosim/simulation/episode_logger.py`). The viewer takes a run's output file as it is, with no mapping step. A
+  record is valid here exactly when the logger's `validate_record` accepts it.
+- `pages.json` is the viewer's own file (schema `0.2-draft`, rules in `ecosim/visualization/schema.py`): the layout
+  of one page per page version, the page the sessions start on.
 
-## The two files
-
-`sessions.jsonl`: one session per line (one persona on one page version). `pages.json`: the layout of each page version the sessions ran on. Rules live in `ecosim/visualization/schema.py`; `validate` enforces them.
+## Where pages.json comes from
 
 | Field | Comes from |
 |---|---|
-| `persona` | 2.2 persona sampler (`ecosim.profile.profile_sampler.Persona`, field for field) |
-| `steps[].state` (stage, beliefs, doubts, intention) | 2.3 mental state |
-| `steps[].action` (+ `target`) | 1.4 action vocabulary, as executed |
-| `steps[]`, `outcome`, `usage`, `latency_ms`, `obs_hash` | 2.4 episode logger, fed by the 2.5 shopper loop. `section` is the 1.3 `Section.id` the shopper is in |
-| `pages[v].sections`, element `id`/`role`/`text`/`box` | 1.3 reader in layout mode, through `from_reader.page_from_observation`: `name = Section.id`, `label = heading`, `y = y_top`, `height = y_bottom - y_top`; element `text` is the accessible name (plus value for selects and inputs), `box = Element.box`. Ids are 1.3's `s-…`/`e-…`, never minted here. Sections may nest, as 1.3 makes them |
-| `pages[v].screenshot` (optional) | 1.2 harness (`PageHandle.raw`), keyed by the page's `obs_hash`, sized `width` x `height` px |
-| `pages[v].changed_ids`, `first_exposure_step` | 1.6: changed ids, and the step a shopper first sees one |
-| `crowd_id`, `seed`, `edit`, `page_version`, `page_hash` | 3.1 crowd: the same `seed` per persona across page versions. `page_hash` names the page version (1.6 / 3.2), not the scroll-dependent `obs_hash` |
+| `pages[v].sections`, element `id`/`role`/`text`/`box` | 1.3 reader in layout mode, through `from_reader.page_from_observation`: `name = Section.id`, `label = heading` (or `(header)`, `(navigation)`, `(footer)`, `(dialog)` from `Section.tag` when there is no heading), `y = y_top`, `height = y_bottom - y_top`; element `text` is the accessible name (plus value for selects and inputs), `box = Element.box`. Ids are 1.3's `s-…`/`e-…`, never minted here. Sections may nest, as 1.3 makes them |
+| `pages[v].page_hash` | 1.6 `page_hash` of that page on that version: the value the log's steps on that page carry |
+| `pages[v].screenshot` (optional) | 1.2 harness (`PageHandle.raw`), sized `width` x `height` px |
+| `pages[v].changed_ids`, `edit` | 1.6: what the edit changed |
 
-Fork rule (3.2): on an edited page, `steps[:first_exposure_step]` must equal the baseline session of the same persona. `validate` warns when it does not.
+## Rules across the two files (`validate`)
+
+- Each session's `page_version` must be in `pages.json`, and at least one of its steps must be on that page
+  (same `page_hash`).
+- For steps on that page: `section` (when not null) must be one of its sections, and `target.id` one of its
+  elements (or sections, for a `scroll_to`).
+- Steps on other pages are not checked against a layout. They are counted in one warning.
+- Fork rule (3.2): on an edited page, the steps before `first_exposure_step` (all of them when it is null) must
+  equal the baseline session of the same shopper in the same crowd, apart from `page_hash`. A difference is a warning.
+
+## What the viewer derives
+
+Each session gets one outcome word, in this order: `checkout`, `error`, `cart` (added to cart, then left or hit
+the step cap), `left`, `step cap`. A cart is marked at `add_to_cart_at`, not at the session's last step.
 
 ## Commands
 
@@ -31,17 +41,31 @@ python3 -m ecosim.visualization capture --store tamsin-hollow --out DIR A=/cart.
 python3 -m ecosim.visualization serve --data DIR --port 8001          # validates first, still serves
 ```
 
-## Mock data only
+A real run, start to finish (the entry page's hash is `steps[0].page_hash` of any session in the file):
 
-`ecosim/visualization/records.py` (`SessionRecorder`, `page_layout`, `pages_doc`) builds the mock data in
-`docs/visualizer-mockup/`, checked against the same schema. It is not a writer for real runs, and it is removed
-once 2.4's episode logger exists.
+```
+mkdir DIR && cp results/2.5-smoke.jsonl DIR/sessions.jsonl
+python3 -m ecosim.visualization capture --store tamsin-hollow --out DIR --hash A=pv-… A=/index.html
+python3 -m ecosim.visualization serve --data DIR
+```
+
+## Mock data
+
+`docs/visualizer-mockup/gen_mock_sessions.py` writes its sessions through the real logger, fed with made-up
+observations, so the mock file has the real format by construction: 60 shoppers on versions A and B of a
+one-page store. `ecosim/visualization/records.py` builds `pages.json` only.
 
 ## Open
 
-- Multi-page sessions: `url` per step is reserved. The viewer is single-page and ignores it.
-- Element id stability depends on 1.3's frozen format. Ids must match across page versions for unchanged elements.
-- `capture` reads real local store pages with the 1.3 reader and screenshots them; sessions on those pages wait for 2.4/2.5. Without a screenshot, the replay draws a wireframe of the real layout at its true positions.
+- **Sessions cross pages; the viewer shows one page per version.** Lanes and the detail panel show every step.
+  The page and replay views can only place steps taken on the page in `pages.json`; the rest are counted
+  ("N steps on other pages") and drawn at a fallback spot. In the 2.5 smoke run, 183 of 200 steps are on other
+  pages (mostly the product page each shopper chose). Showing those needs a decision on how the views handle
+  several pages.
+- Element ids on a page can change after the shopper acts (an option picked, a cart count). A step whose target
+  is not in the captured layout is an error today; relax it to a warning if real runs hit it.
+- A crowd run with `variant: "no_persona"` gives every session the id `<crowd>/none/<version>` (logger rule), so
+  such a file holds at most one session per version before ids repeat.
 - Measured layouts round edges: adjacent sections may share 1 px, and the last section may end 1 px past the page height. The validator allows 1 px.
-- Sections without a heading show their `s-` id: 1.3 gives no other name for them.
-- `screenshot` must be a plain relative path to an image file (png, jpg, jpeg, webp, gif, avif): no scheme, drive letter, backslash or `..`. Numbers must be finite; `append_jsonl` refuses NaN and Infinity.
+- A `<section>` or loose block without a heading still shows its `s-` id.
+- `screenshot` must be a plain relative path to an image file (png, jpg, jpeg, webp, gif, avif): no scheme, drive letter, backslash or `..`.
