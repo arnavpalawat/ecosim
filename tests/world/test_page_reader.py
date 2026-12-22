@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import pytest
 
 pytest.importorskip("playwright")
+from ecosim.config.action_config import action_schema  # noqa: E402
 from ecosim.world.browser import Browser  # noqa: E402
 from ecosim.world.page_reader import Element, Observation, Section, Viewport, read, read_html  # noqa: E402
 from ecosim.world.store import load_store  # noqa: E402
@@ -40,7 +41,18 @@ FX_PAGES = ["/fx/basics.html", "/fx/viewport.html", "/fx/stable.html", "/fx/hidd
 
 ELEM_RE = re.compile(r'^\[e-[0-9a-f]{8}\] (link|button|select|textbox|number|checkbox|radio) "')
 ELEM_ID_RE = re.compile(r"^\[(e-[0-9a-f]{8})\]", re.M)
-SEC_LAYOUT_RE = re.compile(r"^--- .+ \[(in view|above|below)\]$")
+SEC_LINE_RE = re.compile(r"^--- \[(s-[0-9a-f]{8})\] (.+?)( \[(in view|above|below)\])?$")
+SEC_LAYOUT_RE = re.compile(r"^--- \[s-[0-9a-f]{8}\] .+ \[(in view|above|below)\]$")
+TAG_LABELS = {"header": "(header)", "nav": "(navigation)", "footer": "(footer)", "dialog": "(dialog)"}
+
+
+def sec_label(s):
+    return s.heading or TAG_LABELS.get(s.tag, "(untitled)")
+
+
+def sec_line(s, mode):
+    return f"--- [{s.id}] {sec_label(s)}" + (f" [{POS_TEXT[s.position]}]" if mode == "layout" else "")
+
 TRUNC_RE = re.compile(r"^\[truncated: (\d+) chars omitted\]$")
 POS_TEXT = {"in_view": "in view", "above": "above", "below": "below"}
 
@@ -358,6 +370,73 @@ def test_open_dialog_is_a_section():
     assert btn.section_id == dlg.id
 
 
+def _scroll_target_ids_on_lines(obs):
+    sch = action_schema(obs, can_go_back=False)
+    targets = [b["properties"]["target"]["enum"] for b in sch["oneOf"] if b["properties"]["type"]["const"] == "scroll_to"]
+    ids = targets[0] if targets else []
+    on_lines = {m.group(1) for m in map(SEC_LINE_RE.match, lines_of(obs)) if m}
+    return ids, on_lines
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+@pytest.mark.parametrize("path", list(MOCK_PAGES.values()) + FX_PAGES)
+def test_every_scroll_target_id_is_in_the_text(env, path, mode):
+    # the shopper can only name a section id it can read: every scroll_to target the schema offers must be on a
+    # "---" line of obs.text (this is the test that would have caught the smoke-run bug, decision 0018)
+    obs = env.obs(path, mode)
+    ids, on_lines = _scroll_target_ids_on_lines(obs)
+    if mode == "static" or any(not s.in_view for s in obs.sections):
+        assert ids, "expected at least one legal scroll_to target"
+    assert set(ids) <= on_lines
+    assert on_lines == {s.id for s in obs.sections}   # and no cap on these pages drops a section line
+
+
+def test_every_scroll_target_id_is_in_the_text_when_scrolled(env):
+    obs = env.layout("/fx/viewport.html", scroll=10**6)
+    ids, on_lines = _scroll_target_ids_on_lines(obs)
+    assert ids and set(ids) <= on_lines
+
+
+def test_section_tag_and_labels_static():
+    html = ("<html><head><title>T</title></head><body>"
+            "<header><a href='/h.html'>Hlink</a></header>"
+            "<nav><a href='/n.html'>Nlink</a></nav>"
+            "<main><section><h1>Titled</h1><a href='/t.html'>Tlink</a></section>"
+            "<section><p>no heading</p><a href='/u.html'>Ulink</a></section>"
+            "<article><h2>Art</h2><a href='/a.html'>Alink</a></article>"
+            "<aside><p>side</p></aside></main>"
+            "<footer><h2>About the shop</h2><a href='/f.html'>Flink</a></footer>"
+            "<dialog open><button type='button'>Dlg btn</button></dialog>"
+            "<footer><a href='/g.html'>Glink</a></footer></body></html>")
+    obs = read_html(html, url="/t.html")
+    got = [(s.tag, s.heading, l) for s, l in zip(obs.sections, [l for l in lines_of(obs) if l.startswith("--- ")])]
+    labels = [re.match(r"^--- \[s-[0-9a-f]{8}\] (.*)$", l).group(1) for _, _, l in got]
+    assert [(g[0], g[1]) for g in got] == [
+        ("header", ""), ("nav", ""), ("section", "Titled"), ("section", ""), ("article", "Art"), ("aside", ""),
+        ("footer", "About the shop"), ("dialog", ""), ("footer", ""),
+    ]
+    assert labels == ["(header)", "(navigation)", "Titled", "(untitled)", "Art", "(untitled)", "About the shop",
+                      "(dialog)", "(footer)"]
+    assert all("tag" in d for d in obs.to_dict()["sections"])
+    ol = next(l for l in lines_of(obs) if l.startswith("OUTLINE: "))
+    assert ol == "OUTLINE: Titled | Art | About the shop"   # headed sections only, and no ids
+
+
+@pytest.mark.parametrize("mode", ["layout", "static"])
+def test_unnamed_header_nav_footer_get_labels(env, mode):
+    obs = env.obs("/products/dune-gradient-print.html", mode)
+    tags = {s.tag for s in obs.sections}
+    assert {"header", "nav", "footer"} <= tags
+    for s in obs.sections:
+        if not s.heading and s.tag in TAG_LABELS:
+            assert f"] {TAG_LABELS[s.tag]}" in sec_line(s, mode) and sec_line(s, mode) in obs.text
+    assert not any(" (untitled)" in l and l.startswith("--- ") and (m := SEC_LINE_RE.match(l))
+                   and next(s for s in obs.sections if s.id == m.group(1)).tag in TAG_LABELS for l in lines_of(obs))
+    # a loose (heading-grouped or leading) section has no tag
+    loose = env.obs("/fx/basics.html", mode)
+    assert all(s.tag in {"", "header", "nav", "section", "article", "aside", "footer", "dialog"} for s in loose.sections)
+
+
 def test_content_outside_containers_groups_under_preceding_heading():
     html = ("<html><head><title>T</title></head><body>"
             "<p>leading words</p><a href='/lead.html'>Lead link</a>"
@@ -369,6 +448,7 @@ def test_content_outside_containers_groups_under_preceding_heading():
     assert secs[by_name(obs, "Beta link").section_id].heading == "Beta heading"
     lead = secs[by_name(obs, "Lead link").section_id]
     assert lead.heading == ""
+    assert all(s.tag == "" for s in obs.sections)   # loose sections have no container tag
 
 
 # ------------------------------------------------------------------ format checks (independent of goldens)
@@ -388,13 +468,12 @@ def check_format(obs):
     secl = [l for l in lines if l.startswith("--- ")]
     assert len(secl) == len(obs.sections)
     for l, s in zip(secl, obs.sections):
-        head = s.heading or "(untitled)"
+        assert SEC_LINE_RE.match(l), l
         if obs.mode == "layout":
             assert SEC_LAYOUT_RE.match(l), l
-            assert l == f"--- {head} [{POS_TEXT[s.position]}]"
         else:
             assert not re.search(r"\[(in view|above|below)\]$", l), l
-            assert l == f"--- {head}"
+        assert l == sec_line(s, obs.mode)
     byid = {e.id: e for e in obs.elements}
     for l in lines:
         if l.startswith("[e-"):
@@ -431,7 +510,7 @@ def test_format(env, path, mode):
                 assert e.id not in shown, "element of an out-of-view section is listed"
         # an out-of-view section renders only its "---" line: nothing between it and the next "---" (spec §5).
         # (Checked by block, not by searching for its prose: the same prose may legitimately appear in view.)
-        out_markers = {f"--- {s.heading or '(untitled)'} [{s.position}]" for s in obs.sections if not s.in_view}
+        out_markers = {sec_line(s, "layout") for s in obs.sections if not s.in_view}
         body = [l for l in lines_of(obs) if not TRUNC_RE.match(l)]
         for i, l in enumerate(body):
             if l in out_markers:
@@ -460,7 +539,7 @@ def test_layout_mode_below_fold_sections_have_only_marker(env):
     below = [s for s in obs.sections if s.position == "below"]
     assert below, "expected something below the fold on a product page"
     for s in below:
-        assert f"--- {s.heading or '(untitled)'} [below]" in obs.text
+        assert sec_line(s, "layout") in obs.text
 
 
 def test_static_mode_product_content(env):
@@ -707,7 +786,7 @@ def test_viewport_scrolled_to_bottom(env):
     pos = {s.heading: s.position for s in o.sections if s.heading}
     assert pos["Alpha"] == "above" and pos["Bravo"] == "above" and pos["Charlie"] == "above"
     assert pos["Echo"] == "in_view"
-    assert "--- Alpha [above]" in o.text
+    assert f"--- [{_sec(o, 'Alpha').id}] Alpha [above]" in o.text
     assert "qzalphaqz" not in o.text and "Alpha Act" not in o.text
     assert "qzechoqz" in o.text and "Echo Buy" in o.text
     assert by_name(o, "Echo Buy", "button").in_view is True
@@ -770,7 +849,7 @@ def _prose_by_section(obs):
     out, cur = {}, None
     for l in lines_of(obs):
         if l.startswith("--- "):
-            head = l[4:].rsplit(" [", 1)[0] if l.endswith("]") else l[4:]
+            head = SEC_LINE_RE.match(l).group(2)
             cur = out.setdefault(head, [])
         elif cur is not None and l.strip() and not l.startswith("[e-") and not TRUNC_RE.match(l):
             cur.append(l)

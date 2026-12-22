@@ -107,6 +107,7 @@ class Section:
     y_bottom: int | None = None
     in_view: bool | None = None
     position: str | None = None
+    tag: str = ""   # container tag (header, nav, main, section, article, aside, footer, dialog); "" = loose section
 
 
 @dataclass(frozen=True)
@@ -1033,7 +1034,7 @@ def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens)
             pos = "in_view" if iv else ("above" if y1 - vp["scroll_y"] <= 0 else "below")
             kw = dict(y_top=y0, y_bottom=y1, in_view=iv, position=pos)
         sections.append(Section(id=s.id, heading=s.heading or "", level=s.level if s.heading else 0, text=text,
-                                element_ids=eids, **kw))
+                                element_ids=eids, tag=s.tag or "", **kw))
         infos.append({"tag": s.tag, "els": els, "prose": text})
 
     viewport = None
@@ -1051,6 +1052,20 @@ def _build(*, toks, labels, title, url_path, base, origin, mode, vp, cap_tokens)
 
 
 # --------------------------------------------------------------------------- rendering and cap
+
+
+_TAG_LABELS = {"header": "(header)", "nav": "(navigation)", "footer": "(footer)", "dialog": "(dialog)"}
+
+
+def _sec_label(s: Section) -> str:
+    """What a section line calls the section: its heading, else a label from its container tag, else ``(untitled)``."""
+    return s.heading or _TAG_LABELS.get(s.tag, "(untitled)")
+
+
+def _sec_line(s: Section, layout: bool) -> str:
+    """``--- [<section id>] <label>`` plus ``[in view|above|below]`` in layout mode. The id is what ``scroll_to`` names."""
+    line = f"--- [{s.id}] {_sec_label(s)}"
+    return line + f" [{s.position.replace('_', ' ')}]" if layout else line
 
 
 def _el_line(e: Element, layout: bool) -> str:
@@ -1103,10 +1118,7 @@ def _render_capped(title, url_path, sections, infos, viewport, layout, cap_token
     def body() -> str:
         lines = list(head)
         for k, s in enumerate(sections):
-            if layout:
-                lines.append(f"--- {s.heading or '(untitled)'} [{s.position.replace('_', ' ')}]")
-            else:
-                lines.append(f"--- {s.heading or '(untitled)'}")
+            lines.append(_sec_line(s, layout))
             if prose[k]:
                 lines.append(prose[k])
             lines.extend(_el_line(e, layout) for e in keep[k])
@@ -1121,8 +1133,7 @@ def _render_capped(title, url_path, sections, infos, viewport, layout, cap_token
     # Running length of body(): every line costs len + 1 ("\n"), minus one for the last. Stages 3 and 5 update it
     # per cut instead of rebuilding the text.
     elen: dict[str, int] = {e.id: len(_el_line(e, layout)) for i in infos for e in i["els"]}
-    mark = [len(f"--- {s.heading or '(untitled)'}" + (f" [{s.position.replace('_', ' ')}]" if layout else ""))
-            for s in sections]
+    mark = [len(_sec_line(s, layout)) for s in sections]
 
     def total() -> int:
         t = sum(len(h) + 1 for h in head)

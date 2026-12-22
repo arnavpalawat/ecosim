@@ -1,23 +1,23 @@
 PAGE: Wall Art | Tamsin Hollow (/collections/wall-art.html)
 OUTLINE: Wall Art
---- (untitled)
+--- [s-10d39e51] (untitled)
 [e-fe954044] link "Skip to content" -> /collections/wall-art.html
---- (untitled)
+--- [s-400cd57d] (header)
 [e-e6b6f241] link "Tamsin Hollow" -> /index.html
 [e-47034f63] link "Cart (0)" -> /cart.html
---- (untitled)
+--- [s-b1b3f242] (navigation)
 [e-66b476bf] link "Wall Art" -> /collections/wall-art.html
 [e-6aa73a4f] link "Textiles & Tabletop" -> /collections/home-goods.html
 [e-c6e40cfc] link "About" -> /about.html
---- (untitled)
+--- [s-0a8a7be0] (navigation)
 / Wall Art
 [e-09a7646e] link "Home" -> /index.html
---- Wall Art
+--- [s-767e19c9] Wall Art
 Prints and canvases in calm, collectable colour. From $24.00 From $22.00 From $26.00
 [e-b58c0d73] link "Harbor Lines Art Print" -> /products/harbor-lines-print.html
 [e-bbec9616] link "Fern Study Art Print" -> /products/fern-study-print.html
 [e-2263a649] link "Dune Gradient Art Print" -> /products/dune-gradient-print.html
---- (untitled)
+--- [s-a1f0c821] (footer)
 Tamsin Hollow Calm colour for every room. Tamsin Hollow is a fictional demo store. No orders are taken and no payment is processed.
 [e-a10ce253] link "About" -> /about.html
 [e-33ad2c45] link "Shipping" -> /shipping.html

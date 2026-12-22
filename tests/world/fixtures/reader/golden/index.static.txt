@@ -1,27 +1,27 @@
 PAGE: Tamsin Hollow | Home decor (/index.html)
 OUTLINE: Quiet colour for the rooms you live in | Featured | Shop by category
---- (untitled)
+--- [s-10d39e51] (untitled)
 [e-fe954044] link "Skip to content" -> /index.html
---- (untitled)
+--- [s-400cd57d] (header)
 [e-e6b6f241] link "Tamsin Hollow" -> /index.html
 [e-47034f63] link "Cart (0)" -> /cart.html
---- (untitled)
+--- [s-b1b3f242] (navigation)
 [e-66b476bf] link "Wall Art" -> /collections/wall-art.html
 [e-6aa73a4f] link "Textiles & Tabletop" -> /collections/home-goods.html
 [e-c6e40cfc] link "About" -> /about.html
---- Quiet colour for the rooms you live in
+--- [s-dc550842] Quiet colour for the rooms you live in
 Prints, pillows, throws and rugs in soft, grown-up shades. Free shipping on orders over $75.00.
 [e-890c0d57] link "Shop wall art" -> /collections/wall-art.html
---- Featured
+--- [s-a1bc38ad] Featured
 From $24.00 From $42.00 From $69.00 From $18.00
 [e-d7f881eb] link "Harbor Lines Art Print" -> /products/harbor-lines-print.html
 [e-2cb450f7] link "Oatfield Linen Pillow" -> /products/oatfield-linen-pillow.html
 [e-e6c7318b] link "Marlow Throw Blanket" -> /products/marlow-wool-throw.html
 [e-e8f833a1] link "Hearth Stoneware Mug" -> /products/hearth-stoneware-mug.html
---- Shop by category
+--- [s-0f6e03de] Shop by category
 [e-c443a322] link "Wall Art Prints and canvases in calm, collectable colour. Shop wall art" -> /collections/wall-art.html
 [e-c95891b2] link "Textiles & Tabletop Pillows, throws, rugs and a mug for every room. Shop textiles & tabletop" -> /collections/home-goods.html
---- (untitled)
+--- [s-a1f0c821] (footer)
 Tamsin Hollow Calm colour for every room. Tamsin Hollow is a fictional demo store. No orders are taken and no payment is processed.
 [e-a10ce253] link "About" -> /about.html
 [e-33ad2c45] link "Shipping" -> /shipping.html

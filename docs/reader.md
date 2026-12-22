@@ -40,6 +40,9 @@ def read_html(html: str, *, url: str = "", cap_tokens: int = 4000) -> Observatio
 - `element_ids: list[str]`
 - layout only (else `None`): `y_top: int`, `y_bottom: int`, `in_view: bool`, `position: "in_view" | "above" | "below"`
   (height = `y_bottom − y_top`, in page pixels)
+- `tag: str` (both modes; added 2026-12-22): the container's tag name (`header`, `nav`, `section`, `article`, `aside`,
+  `footer`, `dialog`), or `""` for a loose heading-grouped section. Declared last, so positional construction of the
+  older fields is unchanged. It was already part of the section id's hash, so ids don't change.
 
 `Element`
 - `id: str` (`e-` + 8 hex), `section_id: str`
@@ -101,8 +104,8 @@ Consequences, all tested:
 ```
 PAGE: <title> (<url>)
 VIEW: <scrolled_pct>% down · in view: <heading>; <heading>                       ← layout mode only
-OUTLINE: <heading> [in view] | <heading> [below] | …                             ← all sections with a heading
---- <heading or "(untitled)"> [in view|above|below]                              ← marker in layout mode only
+OUTLINE: <heading> [in view] | <heading> [below] | …                             ← sections with a heading, no ids
+--- [s-1a2b3c4d] <label> [in view|above|below]                                   ← marker in layout mode only
 <section prose>
 [e-1a2b3c4d] button "Add to cart" (large)
 [e-5e6f7a8b] select "Size" = "12 x 16 in" | options: 8 x 10 in; 12 x 16 in; 18 x 24 in
@@ -110,6 +113,10 @@ OUTLINE: <heading> [in view] | <heading> [below] | …                          
 [e-3a4b5c6d] number "Quantity" = "1"
 [e-7e8f9a0b] button "Checkout" (disabled)
 ```
+- **The section line carries the section's id**, because `scroll_to` names a section id and the shopper can only name
+  what it can read. `<label>` is the heading if there is one, else `(header)`, `(navigation)`, `(footer)` or
+  `(dialog)` from the section's `tag`, else `(untitled)`. The `OUTLINE` line lists only sections with a heading and
+  carries no ids (it stays short).
 - Element notes in parentheses, in this order: `small`/`large` (medium is omitted), `low contrast`, `disabled`.
 - **Layout mode** shows full prose and elements **only for sections in view**. A section partly in view counts as
   in view. Every other section shows just its `---` line, so the shopper has to scroll to read or use it. This is
@@ -178,5 +185,12 @@ cap, keep it anyway, set `truncated=True`, and report it.
   cannot drift. It adds no attributes and no text to the page. A section id resolves to its container, to the heading
   for a heading-grouped section, or to `<body>` for the leading untitled section. `None` when no id matches (the
   page changed since the observation). `read` output is unchanged.
+
+- **Section ids in the text (2026-12-22, decision 0018):** the first real smoke run (`results/2.5-smoke.md`) showed
+  the model could not see section ids: `--- Description [below]` gave no id to name in `scroll_to`, so 173 of 200
+  actions were blind scrolls and every session looped to the step cap. The scripted test shopper hid this because it
+  looks sections up in the structured `Observation`, not the text. Fix: `Section.tag`, and the section line in §5
+  (`--- [s-…] <label> …`). Ids are unchanged; the text grows by about 5 tokens per section (the four mock pages:
+  +13 to +35 tokens). A test now checks that every section id the action schema offers is on a `---` line.
 
 Out of scope for 1.3: executing actions (1.4), screenshots, and OPeRA field mapping (5.2/5.3).
