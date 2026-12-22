@@ -42,6 +42,8 @@ def test_tiny_run_end_to_end(tmp_path):
                             n_boot=100, edits=("remove-add-to-cart", "rename-classes"))
     llm = FakeLLM(script)
     backend = test2.LiveBackend(store, llm, model="fake-model", prompt_commit=PC, concurrency=4)
+    # the freeze check reads docs/frozen_prompt.json from the repo; this test must not depend on whether one exists
+    backend.prompt_freeze = lambda dev=False: {"state": "frozen", "commit": PC, "content_hash": "test"}
     out = asyncio.run(test2.run_test2(cfg, backend, log=lambda s: None))
     # 12 baseline personas cannot supply the 100-pair minimum of a neutral edit: that stage is INCOMPLETE (A6: a stage
     # is complete only at its requested count), everything before it finished and was scored
