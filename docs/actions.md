@@ -91,4 +91,21 @@ On the mock store (`stores/tamsin-hollow`), through the real browser:
 - **determinism:** the same 6-action script run twice from a fresh page gives identical observations at every step;
 - a full funnel as a script: home → collection → product → choose options → add to cart → cart → checkout stub.
 
+## 5. Clarifications (settled 2026-12-22, before implementation)
+
+- **"In view" for legality means listed in the observation:** an element is a legal target when its section is in
+  view (so the element appears in `obs.text`), even if the element itself is just below the viewport edge. The
+  executor scrolls it into place before acting. Elements of sections not in view are never legal.
+- **History:** `execute` works out for itself whether `back` is possible. `can_go_back(page) -> bool` (async, in
+  `transitions`) exposes the same check, so the caller can pass it to `legal_actions` and `action_schema`. `validate`
+  inside `execute` uses the executor's own check.
+- **One exception class:** `IllegalAction` and `StaleObservation` are defined in `ecosim/config/action_config.py`
+  and re-exported by `ecosim/world/transitions.py` (the same classes).
+- **Quantity limits:** the observation doesn't carry an input's `min`/`max`, so `validate` and `action_schema` accept
+  1–99, and `execute` rejects a value outside the page's own limits with `IllegalAction`, changing nothing.
+- **`StepInfo` for target-less actions** (`back`, `read`, `leave`): `target_role` and `target_name` are `None`.
+  `navigated` is True for a `back` that changed the URL.
+- **A stale observation whose target still resolves** (same id, same role and name) is executed normally: ids are
+  the contract. `StaleObservation` is raised only when the id no longer resolves.
+
 Out of scope for 1.4: choosing actions (2.x), step caps and session outcomes (2.5), OPeRA mapping (5.2).
