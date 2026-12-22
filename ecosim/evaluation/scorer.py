@@ -24,6 +24,7 @@ CI_LABEL = ("95% nominal interval (paired bootstrap, percentile); coverage not c
             "interval (A3 found about 91% for 44-user BCa intervals)")
 WILSON_LABEL = "95% Wilson interval, nominal"
 
+ERROR_CUTOFF = 0.05             # A4: MORE than this share of sessions ending in error on either side = unusable
 STEP_CAP_WARN = 0.20            # §4d: warn if MORE than this share of sessions hit step_cap
 MDE = 0.10                      # §4b
 MARGIN = 0.05                   # §4c, A3
@@ -66,6 +67,10 @@ def wilson(k: int, n: int, z: float = 1.959964) -> Optional[tuple[float, float]]
 
 def _rate(k: int, n: int) -> Optional[float]:
     return k / n if n else None
+
+
+def _pct_s(x: Optional[float]) -> str:
+    return "n/a" if x is None else f"{x * 100:.1f}%"
 
 
 def _out(rec: dict) -> dict:
@@ -194,16 +199,41 @@ class PairSet:
     errors_b: int
     duplicates: int           # extra sessions sharing a key (first kept)
     error_rule: str
+    n_matched: int = 0        # keys present on both sides, before any error exclusion
+    matched_errors_a: int = 0     # error sessions among those matched keys, per side (A4's 5% cutoff)
+    matched_errors_b: int = 0
 
     @property
     def n(self) -> int:
         return len(self.pairs)
 
+    @property
+    def error_share_a(self) -> Optional[float]:
+        return _rate(self.matched_errors_a, self.n_matched)
+
+    @property
+    def error_share_b(self) -> Optional[float]:
+        return _rate(self.matched_errors_b, self.n_matched)
+
+    @property
+    def unusable(self) -> bool:
+        """A4: the comparison is unusable if MORE than 5% of the compared sessions on either side ended in error.
+        Measured over the sessions whose key is on both sides (the ones a pair could be made from)."""
+        return any(x is not None and x > ERROR_CUTOFF for x in (self.error_share_a, self.error_share_b))
+
+    @property
+    def unusable_text(self) -> str:
+        return (f"unusable: {_pct_s(self.error_share_a)} of A sessions and {_pct_s(self.error_share_b)} of B sessions "
+                f"ended in error (A4 limit: {ERROR_CUTOFF * 100:.0f}% on either side); not interpreted, re-run "
+                "after the cause is fixed")
+
     def counts(self) -> dict:
         return {"pairs": self.n, "a_sessions": self.n_a, "b_sessions": self.n_b,
                 "unpaired_a": len(self.unpaired_a), "unpaired_b": len(self.unpaired_b),
                 "excluded_error_pairs": len(self.excluded_error), "errors_a": self.errors_a,
-                "errors_b": self.errors_b, "duplicate_sessions": self.duplicates, "error_rule": self.error_rule}
+                "errors_b": self.errors_b, "duplicate_sessions": self.duplicates, "error_rule": self.error_rule,
+                "matched": self.n_matched, "matched_errors_a": self.matched_errors_a,
+                "matched_errors_b": self.matched_errors_b, "unusable": self.unusable}
 
 
 def pairs(records: Iterable[dict], a: Selector = "A", b: Selector = "B", outcome: str = "first_step", *,
@@ -255,7 +285,9 @@ def pairs(records: Iterable[dict], a: Selector = "A", b: Selector = "B", outcome
                    n_a=len(sel_a), n_b=len(sel_b), unpaired_a=[k for k in ia if k not in ib],
                    unpaired_b=[k for k in ib if k not in ia], excluded_error=excl,
                    errors_a=sum(_errored(r) for r in sel_a), errors_b=sum(_errored(r) for r in sel_b),
-                   duplicates=dups, error_rule=errors)
+                   duplicates=dups, error_rule=errors, n_matched=len(keys),
+                   matched_errors_a=sum(_errored(ia[k]) for k in keys),
+                   matched_errors_b=sum(_errored(ib[k]) for k in keys))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -383,8 +415,8 @@ def aa_null_symmetry(records: Iterable[dict], a: Selector = "A", b: Selector = "
     ps = pairs(records, a, b, "first_step", match=match, errors=errors)
     p = stats.null_symmetry_test(ps.pairs)
     e = effect(ps.pairs, "first_step", 0.95, n_boot, seed)
-    ok = ps.n > 0 and p >= 0.05
-    verdict = "no pairs: cannot pass" if ps.n == 0 else (
+    ok = ps.n > 0 and p >= 0.05 and not ps.unusable
+    verdict = ps.unusable_text if ps.unusable else "no pairs: cannot pass" if ps.n == 0 else (
         "pass" if ok else "fail (the unedited crowd differs from itself: Phase 4 stops)")
     return NullSymmetryResult(n=ps.n, n01=e.n01, n10=e.n10, p_value=p if ps.n else None, threshold=0.05,
                               passed=ok, verdict=verdict, effect=e, pairing=ps.counts())
@@ -412,7 +444,8 @@ def determinism_rate(records: Iterable[dict], a: Selector = "A", b: Selector = "
     od = sum(1 for x, y in ps.pairs if x != y)
     sd = sum(1 for x, y in zip(ps.a_records, ps.b_records) if _path(x) != _path(y))
     n = ps.n
-    verdict = "no pairs" if n == 0 else ("deterministic: 0 pairs differ" if sd == 0 else
+    verdict = ps.unusable_text if ps.unusable else "no pairs" if n == 0 else (
+        "deterministic: 0 pairs differ" if sd == 0 else
                                          f"nondeterministic: {sd} of {n} action sequences differ; part of every "
                                          "comparison's noise")
     return DeterminismResult(n=n, outcome_differs=od, outcome_rate=_rate(od, n), sequence_differs=sd,
@@ -481,7 +514,9 @@ class DefectResult:
 
 def _defect(ps: PairSet, edit: Optional[str], threshold: float, passed: bool, e: Effect, p: float) -> DefectResult:
     direction = e.diff is not None and e.diff < 0
-    if ps.n == 0:
+    if ps.unusable:
+        v, passed = ps.unusable_text, False
+    elif ps.n == 0:
         v = "no pairs: cannot pass"
     elif passed:
         v = "pass: first-step rate fell significantly"
@@ -529,7 +564,7 @@ def defect_family(records: Iterable[dict], edits: list[str], a: Selector = "A", 
     recs = list(records)
     sets = {ed: pairs(recs, a, b, "first_step", edit=ed, match=match, errors=errors) for ed in edits}
     effs = {ed: effect(sets[ed].pairs, "first_step", 0.95, n_boot, seed) for ed in edits}
-    ps_ = [(effs[ed].p_b_lower if sets[ed].n else 1.0) for ed in edits]
+    ps_ = [(effs[ed].p_b_lower if sets[ed].n and not sets[ed].unusable else 1.0) for ed in edits]
     flags = stats.holm(ps_, alpha)
     order = sorted(range(len(edits)), key=lambda i: ps_[i])
     m = len(edits)
@@ -547,7 +582,7 @@ def defect_family(records: Iterable[dict], edits: list[str], a: Selector = "A", 
 class InvarianceResult:
     edit: Optional[str]
     n: int
-    classification: str              # pass | fail | inconclusive
+    classification: str              # pass | fail | inconclusive | unusable (A4: more than 5% errors)
     verdict: str
     effect: Effect
     p_two_sided: float
@@ -570,7 +605,9 @@ def _invariance(ps: PairSet, edit: Optional[str], cls: str, fail_thr: float, e: 
     pipeline = ps.n > 0 and e.n01 + e.n10 == 0
     exposed = sum(1 for r in ps.b_records if r.get("first_exposure_step") is not None)
     under = required_n is not None and ps.n < required_n
-    if ps.n == 0:
+    if ps.unusable:
+        cls, v, pipeline = "unusable", ps.unusable_text, False
+    elif ps.n == 0:
         cls, v = "inconclusive", "no pairs"
     elif pipeline:
         v = (f"{cls} (pipeline check: all {ps.n} sessions identical, 0 discordant pairs; says nothing about the "
@@ -802,8 +839,11 @@ def go_no_go(results: dict, *, price_edit: str = "hide-price", warning_explained
         npass = sum(1 for c in by.values() if c == "pass")
         nfail = sum(1 for c in by.values() if c == "fail")
         ninc = sum(1 for c in by.values() if c == "inconclusive")
-        ok = npass >= 2 and nfail == 0
+        nun = sum(1 for c in by.values() if c == "unusable")
+        ok = npass >= 2 and nfail == 0 and nun == 0
         extra = f"; {ninc} inconclusive (not counted as a pass)" if ninc else ""
+        if nun:
+            extra += f"; {nun} unusable (more than 5% errors, A4): the criterion cannot be met until it is re-run"
         pc = [e for e, r in iv.results.items() if r.pipeline_check]
         if pc:
             extra += f"; pipeline check (identical sessions) counted as pass for: {', '.join(pc)}"

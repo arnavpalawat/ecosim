@@ -216,3 +216,50 @@ def test_render_markdown_label_and_no_none_nan():
     empty = sc.render_markdown(sc.score([], n_boot=50), commit="c", model="m")
     assert not re.search(r"\bNone\b|\bnan\b", empty) and sc.MOCK_LABEL in empty
     json.dumps(rep.to_dict(), default=str)
+
+
+# ---- A4: more than 5% of sessions ending in error on either side makes a comparison unusable
+
+def _with_errors(n_err_b, n=100, edit="hide-price"):
+    rs = crowd((60, 30, 0), None, n, edit=edit)
+    bs = [r for r in rs if r["page_version"] == "B"]
+    for r in bs[:n_err_b]:
+        r["outcome"]["end"] = "error"
+        r["outcome"]["first_step"] = False
+    return rs
+
+
+def test_five_percent_errors_is_still_usable_six_is_not():
+    ok = sc.defect_test(_with_errors(5), "hide-price")
+    assert not sc.pairs(_with_errors(5), edit="hide-price").unusable and ok.passed
+    bad = sc.defect_test(_with_errors(6), "hide-price")
+    assert sc.pairs(_with_errors(6), edit="hide-price").unusable
+    assert not bad.passed and bad.verdict.startswith("unusable") and "A4" in bad.verdict
+
+
+def test_unusable_on_the_a_side_counts_too():
+    rs = crowd((60, 30, 0), None, 100, edit="hide-price")
+    for r in [r for r in rs if r["page_version"] == "A"][:6]:
+        r["outcome"]["end"] = "error"
+    assert sc.pairs(rs, edit="hide-price").unusable
+
+
+def test_unusable_flows_into_family_aa_invariance_and_go():
+    rs = _with_errors(10)
+    fam = sc.defect_family(rs, ["hide-price"])
+    assert not fam.results["hide-price"].passed and fam.results["hide-price"].verdict.startswith("unusable")
+    inv_recs = []
+    for e in ("paraphrase-copy", "reorder-footer", "rename-classes"):
+        inv_recs += crowd((50, 0, 0), None, 200, edit=e)
+    clean = sc.invariance_family(inv_recs, ["paraphrase-copy", "reorder-footer", "rename-classes"])
+    assert all(r.classification == "pass" for r in clean.results.values())
+    for r in [r for r in inv_recs if r["edit"] == "rename-classes"][:20]:
+        r["outcome"]["end"] = "error"
+    fam2 = sc.invariance_family(inv_recs, ["paraphrase-copy", "reorder-footer", "rename-classes"])
+    assert fam2.results["rename-classes"].classification == "unusable"
+    g = sc.go_no_go({"invariance": fam2})
+    c4 = [c for c in g.criteria if c.number == 4][0]
+    assert not c4.passed and "unusable" in c4.reason
+    a = [rec(f"q{i}", i, "A") for i in range(50)] + [rec(f"q{i}", 100 + i, "B", error=i < 10) for i in range(50)]
+    assert not sc.aa_null_symmetry(a, "A", "B").passed
+    assert sc.aa_null_symmetry(a, "A", "B").verdict.startswith("unusable")
