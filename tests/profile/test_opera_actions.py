@@ -208,11 +208,11 @@ def test_real_data_aggregates():
     rows_n = mapped_n = leave_n = 0
     for s in sample:
         sid = s["session_id"]
-        rows = L.steps(sid, columns=list(M._STEP_COLUMNS))
+        rows = L.steps(sid, columns=[c for c in M._STEP_COLUMNS if "html" not in c])  # light: keeps peak memory low
         steps, ex = M.map_rows(rows, L.session_outcome(sid), session_id=sid)
         rows_n += len(rows)
         mapped_n += sum(1 + len(m.consumed) for m in steps if not m.synthetic) + len(ex)
         leave_n += sum(m.synthetic for m in steps)
-        assert M.mapped_steps(sid)[-1].truth == ("click_purchase" if L.session_outcome(sid) == "purchase" else "leave")
+        assert steps[-1].truth == ("click_purchase" if L.session_outcome(sid) == "purchase" else "leave")
     assert mapped_n == rows_n                       # every row is a step, absorbed into one, or excluded
     assert 0 < leave_n < len(sample)
