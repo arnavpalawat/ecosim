@@ -13,6 +13,7 @@ dependencies = []
 dev = ["pytest>=8"]
 browser = ["playwright==1.66.1"]  # 1.2+; then: python -m playwright install chromium
 deploy = ["modal==1.7.0"]        # 2.1: Modal client (the vLLM server runs remotely)
+opera = ["pyarrow==27.0.0"]         # 5.1: read the OPeRA Parquet files (research data, never committed)
 
 [tool.setuptools.packages.find]
 include = ["ecosim*"]
