@@ -228,3 +228,38 @@ def test_concurrent_appends(tmp_path):
         pool.map(_writer, [(p, n, 200) for n in range(8)])
     recs = list(read_jsonl(p))
     assert len(recs) == 1600 and len({r["seed"] for r in recs}) == 1600
+
+
+# ---- viewer compatibility (docs/viz-handoff.md; differences are reported, not bent) ----------------------------
+
+def to_viewer(rec):
+    """The field map the viewer needs today. Every line is a difference between docs/logs.md and the viewer's validator."""
+    m = copy.deepcopy(rec)
+    m["page_hash"] = m["steps"][0]["page_hash"]                          # viewer wants it per session
+    m["outcome"]["type"] = m["outcome"].pop("end")                       # end -> type
+    for s in m["steps"]:
+        a = s["action"]
+        if a is None:
+            continue
+        tgt = s["target"]
+        if a["type"] == "scroll_to":
+            a["section"] = a.pop("target")
+        elif "target" in a:
+            a["id"] = a.pop("target")
+        if a["type"] == "set_quantity":
+            a["n"] = a.pop("value")
+        if tgt is not None:
+            a["target"] = tgt                                            # viewer: action.target is an object
+    return m
+
+
+def test_viewer_validator_accepts_a_mapped_record():
+    from ecosim.visualization.schema import check_session
+    for end in ("checkout", "leave"):
+        _, rec = funnel(end)
+        assert check_session(to_viewer(rec)) == []
+    log = new()
+    step(log, Action("set_quantity", "e-a", value=2))
+    step(log, Action("select_option", "e-a", value="Canvas"))
+    step(log, Action("search", "e-a", text="rug"))
+    assert check_session(to_viewer(log.finish("step_cap"))) == []
