@@ -47,19 +47,22 @@ Several agents may edit this repo at the same time, each in its own git worktree
 - Work on a branch per micro-phase lane (`phase-N/<id>-<slug>`) in its own worktree.
 - **Commit every small working feature**, not one commit per micro-phase. Several commits per micro-phase is
   normal. Use imperative messages that say what and why, and end each with the micro-phase id, e.g. `(1.2)`.
-- **Two suites** (the human approved this on 2026-12-22, after the full suite grew to ~10 minutes and saturated
-  the machine):
-  - **Quick suite, before every push:** `python3 -m pytest -m "not slow"`. Every commit must pass it.
-  - **Full suite, at every stopping point** (end of a micro-phase, a wave, a merge of several lanes, and always before
-    any model run): `python3 -m pytest`. Report its numbers to the human.
-  - Mark browser-heavy tests `@pytest.mark.slow` (or `pytestmark = pytest.mark.slow`). If you add or change slow
-    tests, run those files yourself before pushing.
-  - Don't start heavy CPU jobs (full-dataset conversions, many-process runs) while other agents are mid-push.
-- Never commit half-done work to make a push.
-- **Push each commit to `origin/main` right away** (the human approved this on 2026-12-22):
-  `git fetch origin && git rebase origin/main && python3 -m pytest -m "not slow" && git push origin HEAD:main`.
-  If the push is rejected because another agent pushed first, repeat that line. Never force-push `main`.
-  Then also update your lane branch with `git push --force-with-lease origin HEAD:<your-branch>`.
+- **Merge queue** (the human asked for faster orchestration on 2026-12-22; this replaces "push every commit to
+  `origin/main`"). With many lanes, every lane running the whole suite before every push saturated the machine, and
+  pushes kept losing races.
+  - **Lanes never push to `main`.** Before each commit, run **only the test files for the code you touched**
+    (`python3 -m pytest -q -p no:asyncio <those files>`), including their slow tests. Then push to your own branch:
+    `git push --force-with-lease origin HEAD:<your-branch>`. Rebase onto `origin/main` when you start, and again
+    before your final push.
+  - **The lead integrates.** When a lane hands off, the lead merges its branch into an integration branch together
+    with other finished lanes, runs the **quick suite** once (`python3 -m pytest -q -p no:asyncio -m "not slow"`),
+    and pushes `main`. If your lane breaks the integration run, the lead sends it back to you.
+  - **Full suite at every stopping point** (the end of a wave, and always before any model run), run by the lead
+    on `main`, with the numbers reported to the human.
+  - Mark browser-heavy tests `@pytest.mark.slow` (or `pytestmark = pytest.mark.slow`).
+  - Don't run the whole suite in a lane, and don't start heavy CPU jobs (full-dataset conversions, many-process
+    runs) without the lead's go-ahead. Never run more than one pytest process at a time in a lane.
+- Never commit half-done work to make a push. Never force-push `main`.
 - Don't open PRs unless the human asks.
 - Stop and report to the human at the end of each phase and at every gate (G1–G5 in the plan).
 
