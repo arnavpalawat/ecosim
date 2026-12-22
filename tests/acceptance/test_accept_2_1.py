@@ -267,8 +267,15 @@ def test_concurrent_processes_reservations_never_exceed(tmp_path):
     with mp.get_context("fork").Pool(8) as pool:
         got = pool.map(_reserve_worker, [(path, 25)] * 8)  # 200 holds of $0.01 vs $1.00
     assert sum(got) == 100
+    # The cap, read from the ledger itself before any other meter touches it: 100 holds totalling exactly $1.00.
+    rows = [json.loads(l) for l in Path(path).read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["reserve"] * 100
+    assert sum(r["usd"] for r in rows) == pytest.approx(1.0) and len({r["id"] for r in rows}) == 100
+    # The workers have exited, so a new meter gives their holds back (docs/session.md, "Reservations of a dead process").
     t = Meter(path, P, {"a": 1.0}).totals()["a"]
-    assert t["reserved"] == pytest.approx(1.0) and t["remaining"] == pytest.approx(0.0, abs=1e-9)
+    assert t["reserved"] == pytest.approx(0.0) and t["remaining"] == pytest.approx(1.0) and t["spent"] == 0
+    after = [json.loads(l) for l in Path(path).read_text().splitlines()][100:]
+    assert [r["kind"] for r in after] == ["release"] * 100 and {r["id"] for r in after} == {r["id"] for r in rows}
 
 
 def test_cap_per_allocation_is_independent(tmp_path):
