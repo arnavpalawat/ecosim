@@ -211,7 +211,7 @@ class Client:
                 raise LLMConfigError("allocation is required when a meter is given")
             if est_prompt_tokens is None:
                 est_prompt_tokens = sum(len(str(m.get("content", ""))) for m in messages) // 3 + 50
-            res = meter.reserve(allocation, meter.estimate_usd(est_prompt_tokens, max_tokens))
+            res = meter.reserve(allocation, meter.estimate_usd(est_prompt_tokens, max_tokens, allocation))
         total = Usage(attempts=0)
         try:
             for try_no in range(2):

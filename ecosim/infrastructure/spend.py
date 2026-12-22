@@ -15,21 +15,24 @@ the cap unless a call's real cost exceeds its reservation, which is bounded by `
 (``estimate_usd`` is a true worst case when ``est_prompt_tokens`` is not an underestimate; real prompt tokens above
 the estimate can overshoot by their price only).
 
-Price model (default: per-token rates; why): the server is self-hosted and billed by GPU-second, but a per-call
-GPU-second share is not measurable under 50-way batching (concurrent calls overlap), so per-call wall time x
-$/GPU-hour would overcount ~50x or need a guessed divisor. Per-token rates are attributable per call, deterministic,
-and let cached prompt tokens cost less. The rates are *calibrated* from $/GPU-hour / measured tokens-per-hour
-(2.5 replaces the planning figure) and the true bill is covered separately: the crowd runner calls
-``charge_gpu_seconds`` for run wall time (cold starts, idle) against the reserve allocation. Defaults below are
-calibrated to the 2.1 smoke measurements (results/2.1-smoke.md): the planning figure is ~$0.0003 per step (A2), measured
-$0.00020-0.00027 per step at concurrency 16-48 (but $0.00186 at concurrency 1). Derivation for a typical step of 4,000
-prompt tokens (60% cached = 2,400 cached + 1,600 uncached) and 300 output tokens: the old placeholder rates
-($0.30/$0.03/$1.20 per M) priced it at 1600*0.30 + 2400*0.03 + 300*1.20 = $0.00091, about 3x the measured cost, so
-every rate is divided by 3 ($0.10/$0.01/$0.40 per M): 1600*0.10 + 2400*0.01 + 300*0.40 = $0.000304. Per-token rates
-therefore assume the runner keeps >= 16 calls in flight; cold starts and idle time are charged separately via
-``charge_gpu_seconds``.
+Accounting (one truthful rule): **the budget is enforced on GPU time.** The server is self-hosted and billed by the
+GPU-second, so the dollars that count against an allocation are wall-clock seconds x ``gpu_usd_per_second`` for as
+long as a runner holds a ``gpu_clock`` on that allocation (``run_crowd``, ``compare_edit``, ``record_baseline`` and
+``ecosim_simulate.py`` do). The clock accrues as ``charge`` rows (``gpu_seconds`` set) whenever a call reserves, when
+totals are read, and when the clock closes, so ``spent(allocation)`` after a run equals GPU seconds x rate, cold
+starts and idle time included. While a clock is held, each call's token usage is still recorded (so tokens are
+auditable) but as a **zero-dollar** row (``usd: 0``, ``token_usd`` holds the token-price figure for information),
+so nothing is counted twice. The reservation made before each call is then a conservative estimate of the GPU
+dollars that call causes: ``2 x rate x elapsed / calls_so_far`` once at least ``MIN_CALLS_FOR_ESTIMATE`` calls have
+finished, the token worst case before that. ``BudgetExceeded`` therefore fires at the first reservation after the
+accrued time plus the estimate would cross the cap; the overshoot is bounded by the calls already in flight.
+Without a clock (no runner, e.g. ad-hoc scripts and tests of single calls) the old per-token rates apply: they were
+calibrated from the 2.1 smoke test (results/2.1-smoke.md) at >= 16 calls in flight, and they UNDERSTATE the bill
+(smoke test: $0.00024 per step by tokens, $0.00064 by GPU time with 10 calls in flight, $0.00135 with the cold start),
+which is why the runners use the clock. Per-token rates: $0.10 / $0.01 / $0.40 per M uncached / cached / completion
+tokens (old planning rates divided by 3).
 Env overrides: ``ECOSIM_PRICE_PROMPT``, ``ECOSIM_PRICE_CACHED``, ``ECOSIM_PRICE_COMPLETION`` ($ per 1M tokens),
-``ECOSIM_GPU_USD_PER_HOUR``.
+``ECOSIM_GPU_USD_PER_HOUR``, ``ECOSIM_GPU_USD_PER_SECOND`` (wins over the per-hour figure for the clock).
 """
 from __future__ import annotations
 
@@ -37,8 +40,10 @@ import fcntl
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +54,10 @@ ALLOCATIONS: dict[str, float] = {
     "test2": 11.50,
     "reserve": 2.50,
 }
+
+
+MIN_CALLS_FOR_ESTIMATE = 8   # finished calls before the GPU-based reservation estimate replaces the token estimate
+ESTIMATE_SAFETY = 2.0        # factor on the observed GPU dollars per call
 
 
 class BudgetExceeded(Exception):
@@ -72,6 +81,11 @@ class Prices:
         return cls(g("ECOSIM_PRICE_PROMPT", d.prompt_per_m), g("ECOSIM_PRICE_CACHED", d.cached_per_m),
                    g("ECOSIM_PRICE_COMPLETION", d.completion_per_m), g("ECOSIM_GPU_USD_PER_HOUR", d.gpu_usd_per_hour))
 
+    def gpu_usd_per_second(self) -> float:
+        """The GPU rate runners charge: ``ECOSIM_GPU_USD_PER_SECOND`` if set, else the per-hour figure / 3600."""
+        env = os.environ.get("ECOSIM_GPU_USD_PER_SECOND")
+        return float(env) if env else self.gpu_usd_per_hour / 3600.0
+
     def cost(self, usage) -> float:
         cached = min(usage.cached_tokens, usage.prompt_tokens)
         return ((usage.prompt_tokens - cached) * self.prompt_per_m + cached * self.cached_per_m
@@ -93,14 +107,28 @@ def default_ledger_path() -> Path:
     return Path("data/spend/ledger.jsonl")
 
 
+class GpuClock:
+    """Wall time held against one allocation. ``seconds`` and ``usd`` are what this clock has charged so far."""
+
+    def __init__(self, rate: float, now: float):
+        self.rate, self.t_start, self.t_last = rate, now, now
+        self.users = 0
+        self.calls = 0       # finished calls (settled or released after a billed attempt)
+        self.seconds = 0.0
+        self.usd = 0.0
+
+
 class Meter:
     def __init__(self, ledger: str | Path | None = None, prices: Prices | None = None,
-                 allocations: dict[str, float] | None = None):
+                 allocations: dict[str, float] | None = None, clock=time.monotonic):
         self.path = Path(ledger) if ledger else default_ledger_path()
         self.prices = prices or Prices.from_env()
         self.allocations = dict(allocations or ALLOCATIONS)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock_path = self.path.with_name(self.path.name + ".lock")
+        self._now = clock
+        self._gpu: dict[str, GpuClock] = {}
+        self._gpu_mu = threading.Lock()  # always taken after the file lock, never before
 
     # -- locked primitives -------------------------------------------------------------------------
     def _locked(self):
@@ -167,26 +195,85 @@ class Meter:
             raise BudgetExceeded(allocation, cap, committed, usd)
 
     # -- public ------------------------------------------------------------------------------------
-    def estimate_usd(self, prompt_tokens: int, max_tokens: int) -> float:
-        """Worst case for one call: all prompt tokens uncached, all max_tokens generated."""
+    def estimate_usd(self, prompt_tokens: int, max_tokens: int, allocation: str | None = None) -> float:
+        """Dollars to hold before one call. With a GPU clock on ``allocation`` and enough finished calls: the observed
+        GPU dollars per call x ``ESTIMATE_SAFETY``. Otherwise the token worst case (all prompt tokens uncached, all
+        ``max_tokens`` generated)."""
+        with self._gpu_mu:
+            c = self._gpu.get(allocation) if allocation else None
+            if c is not None and c.calls >= MIN_CALLS_FOR_ESTIMATE:
+                return ESTIMATE_SAFETY * c.rate * (self._now() - c.t_start) / c.calls
         return (prompt_tokens * self.prices.prompt_per_m + max_tokens * self.prices.completion_per_m) / 1e6
 
+    @contextmanager
+    def gpu_clock(self, allocation: str, usd_per_second: float | None = None):
+        """Charge wall-clock GPU time to ``allocation`` for as long as the block runs (see the module doc). Nested or
+        concurrent holders of the same allocation share one clock, so time is never counted twice. Yields the
+        ``GpuClock`` (``seconds`` and ``usd`` charged so far). The final accrual is always recorded, even past the cap."""
+        self._cap(allocation)
+        rate = self.prices.gpu_usd_per_second() if usd_per_second is None else float(usd_per_second)
+        with self._gpu_mu:
+            c = self._gpu.get(allocation)
+            if c is None:
+                c = self._gpu[allocation] = GpuClock(rate, self._now())
+            elif c.rate != rate:
+                raise ValueError(f"allocation {allocation!r} already has a GPU clock at {c.rate} $/s, asked for {rate}")
+            c.users += 1
+        try:
+            yield c
+        finally:
+            with self._locked():
+                self._accrue(allocation)
+                with self._gpu_mu:
+                    c.users -= 1
+                    if c.users == 0:
+                        del self._gpu[allocation]
+
+    def _accrue(self, allocation: str) -> None:
+        """Record the GPU time since the last accrual as one charge row. Caller holds the file lock."""
+        with self._gpu_mu:
+            c = self._gpu.get(allocation)
+            if c is None:
+                return
+            now = self._now()
+            dt, c.t_last = now - c.t_last, now
+            if dt <= 0:
+                return
+            usd = dt * c.rate
+            c.seconds += dt
+            c.usd += usd
+        self._append({"kind": "charge", "alloc": allocation, "usd": usd, "gpu_seconds": dt, "note": "gpu clock"})
+
+    def _token_usd(self, allocation: str, usage) -> float:
+        """Dollars a token-usage row charges: zero while a GPU clock covers the allocation (tokens only)."""
+        real = self.prices.cost(usage)
+        with self._gpu_mu:
+            c = self._gpu.get(allocation)
+            if c is None:
+                return real
+            c.calls += 1
+        return 0.0
+
     def reserve(self, allocation: str, usd: float) -> str:
-        """Hold ``usd`` against the allocation before a call. Raises BudgetExceeded (nothing recorded) if it won't fit."""
+        """Hold ``usd`` against the allocation before a call. Raises BudgetExceeded (nothing recorded) if it won't fit.
+        Accrued GPU time is recorded first: it has been spent whether or not this call is admitted."""
         with self._locked():
+            self._accrue(allocation)
             self._admit(self._rows(), allocation, usd)
             rid = uuid.uuid4().hex
             self._append({"kind": "reserve", "alloc": allocation, "id": rid, "usd": usd})
             return rid
 
     def settle(self, reservation: str, usage) -> float:
-        """Record the real cost of a reserved call (always recorded, even if it exceeded the hold). Returns dollars."""
-        usd = self.prices.cost(usage)
+        """Record the real usage of a reserved call (always recorded, even if it exceeded the hold). Returns the
+        dollars charged: token-priced, or 0 while a GPU clock covers the allocation (the tokens are still recorded)."""
         with self._locked():
             alloc = next((r["alloc"] for r in self._rows() if r["kind"] == "reserve" and r["id"] == reservation), None)
             if alloc is None:
                 raise KeyError(f"unknown reservation {reservation!r}")
+            usd = self._token_usd(alloc, usage)
             self._append({"kind": "charge", "alloc": alloc, "id": reservation, "usd": usd,
+                          "token_usd": self.prices.cost(usage),
                           "prompt": usage.prompt_tokens, "cached": usage.cached_tokens,
                           "completion": usage.completion_tokens, "latency_s": round(usage.latency_s, 3)})
         return usd
@@ -199,19 +286,22 @@ class Meter:
 
     def charge(self, allocation: str, usage) -> float:
         """Atomically check and record a call whose usage is already known. Raises BudgetExceeded *without recording*
-        if it would cross the allocation. Returns dollars charged."""
-        usd = self.prices.cost(usage)
-        return self._charge_usd(allocation, usd, {"prompt": usage.prompt_tokens, "cached": usage.cached_tokens,
+        if it would cross the allocation. Returns dollars charged (0 while a GPU clock covers the allocation)."""
+        usd = self._token_usd(allocation, usage)
+        return self._charge_usd(allocation, usd, {"token_usd": self.prices.cost(usage), "prompt": usage.prompt_tokens,
+                                                   "cached": usage.cached_tokens,
                                                    "completion": usage.completion_tokens,
                                                    "latency_s": round(usage.latency_s, 3)})
 
     def charge_gpu_seconds(self, allocation: str, seconds: float, note: str = "") -> float:
-        """Charge wall-clock GPU time (cold starts, idle, whole-run attribution) at ``gpu_usd_per_hour``."""
+        """Charge a stated number of GPU seconds at ``gpu_usd_per_hour``. Runners use ``gpu_clock`` instead; this is
+        for one-off attribution (do not combine the two for the same seconds)."""
         return self._charge_usd(allocation, seconds * self.prices.gpu_usd_per_hour / 3600.0,
                                 {"gpu_seconds": seconds, "note": note})
 
     def _charge_usd(self, allocation: str, usd: float, extra: dict) -> float:
         with self._locked():
+            self._accrue(allocation)
             self._admit(self._rows(), allocation, usd)
             self._append({"kind": "charge", "alloc": allocation, "usd": usd, **extra})
         return usd
@@ -219,6 +309,8 @@ class Meter:
     def totals(self) -> dict[str, dict[str, float]]:
         """{allocation: {cap, spent, reserved, remaining}} for every allocation."""
         with self._locked():
+            for a in list(self._gpu):
+                self._accrue(a)
             t = self._totals(self._rows())
         out = {}
         for a, cap in self.allocations.items():
