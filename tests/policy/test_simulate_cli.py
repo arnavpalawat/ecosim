@@ -24,3 +24,15 @@ def test_a_prompt_commit_that_is_not_head_is_refused_unless_allowed(tmp_path, mo
     _env(monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="prompt_commit"):
         sim.main(["--store", "tamsin-hollow", "--n", "1", "--out", str(tmp_path / "new.jsonl")])
+
+
+def test_goals_come_from_the_store_or_an_override_or_the_default(tmp_path, capsys):
+    from types import SimpleNamespace
+    from ecosim.world.store import load_store
+    store = load_store("tamsin-hollow")
+    assert len(sim._load_goals(store, None)) == 10
+    f = tmp_path / "mine.json"
+    f.write_text('[{"goal": "a rug", "weight": 2}]')
+    assert sim._load_goals(store, str(f)) == [{"goal": "a rug", "weight": 2}]
+    assert sim._load_goals(SimpleNamespace(root=tmp_path / "none", slug="x"), None) is None
+    assert "default goals" in capsys.readouterr().out

@@ -31,7 +31,8 @@ Returns one finished session record (`docs/logs.md`). It never writes files; the
 
 **One step:**
 1. `obs = read(page)`.
-2. `messages = build_messages(obs, persona, history, prev_state, variant=cfg.variant)`.
+2. `seen.observe(obs)`, then `messages = build_messages(obs, persona, history, prev_state, variant=cfg.variant, seen=seen)`.
+   `seen` is the session's `SeenTracker` (what has been in view, per page; `docs/shopper.md` §3 item 4a).
 3. `schema = step_schema(obs, can_go_back=await can_go_back(page))`.
 4. `llm.complete(messages, schema, max_tokens=cfg.max_tokens, temperature=cfg.temperature, seed=step_seed, meter=meter,
    allocation=cfg.allocation)`, run in a worker thread (`loop.run_in_executor`), because the client is synchronous.
@@ -70,7 +71,8 @@ runners pass a dedicated `ThreadPoolExecutor(max_workers=concurrency + 4)`.
   propagate.
 
 **`resume_from`** (used by 3.2): `{"replay": ReplayResult, "steps": [copied step dicts], "session_id": …,
-"history": [HistoryItem], "state": MentalState}`. The session continues from the replayed page with the copied
+"history": [HistoryItem], "state": MentalState, "seen": SeenTracker (optional)}`. `find_fork` fills `seen` from the
+matched prefix pages (not the fork-point page); absent means a fresh tracker. The session continues from the replayed page with the copied
 steps already in the log and `forked_from` set. `None` starts a fresh session at `cfg.entry_path`.
 
 The page is always closed, on every path.

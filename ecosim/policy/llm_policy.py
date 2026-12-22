@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from ecosim.cognition.mental_state import MentalState, StepOutputError
-from ecosim.cognition.prompts import HistoryItem, build_messages, parse_step, step_schema
+from ecosim.cognition.prompts import HistoryItem, SeenTracker, build_messages, parse_step, step_schema
 from ecosim.config.action_config import IllegalAction, StaleObservation
 from ecosim.infrastructure.llm_client import LLMDeadlineError, LLMOutputError, Usage, stable_hash
 from ecosim.infrastructure.spend import Prices
@@ -88,11 +88,14 @@ async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: st
     if resume_from is None:
         page = await browser.open_page(base_url.rstrip("/") + "/" + cfg.entry_path.lstrip("/"))
         forked, copied, history, state = None, None, [], None
+        seen = SeenTracker()
     else:
         page = resume_from["replay"].page  # ours to close from here on
         copied = resume_from["steps"]
         forked = {"session_id": resume_from["session_id"], "step": len(copied)}
         history, state = list(resume_from["history"]), resume_from["state"]
+        # What the shopper had in view in the replayed prefix (filled by the forker); none known -> a fresh tracker.
+        seen = resume_from.get("seen") or SeenTracker()
 
     try:
         log = SessionLog.start(
@@ -118,7 +121,8 @@ async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: st
                 step_seed = stable_hash(cfg.seed, step_index, attempt)  # a retry is not a repeat of the same request
                 obs = await read(page)  # fresh read on every attempt
                 back = await can_go_back(page)
-                messages = build_messages(obs, persona, history, state, variant=cfg.variant)
+                seen.observe(obs)  # idempotent: a retry's fresh read adds nothing new
+                messages = build_messages(obs, persona, history, state, variant=cfg.variant, seen=seen)
                 schema = step_schema(obs, can_go_back=back)
                 t0 = time.monotonic()
                 try:

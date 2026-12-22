@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 from ecosim.infrastructure.llm_client import Client, Config, LLMError
 from ecosim.infrastructure.spend import BudgetExceeded, Meter, Prices
@@ -27,7 +30,7 @@ from ecosim.simulation import orchestrator as orch
 from ecosim.simulation.episode_logger import append_jsonl, read_jsonl
 from ecosim.world import variants
 from ecosim.world.browser import Browser
-from ecosim.world.store import load_store
+from ecosim.world.store import load_goals, load_store
 
 
 def _git_short() -> str:
@@ -36,6 +39,23 @@ def _git_short() -> str:
                               check=True, cwd=Path(__file__).parent).stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
         return "unknown"
+
+
+def _load_goals(store, override: str | None):
+    """The goals for the sampler: ``--goals FILE`` if given, else the store's goals.json, else None (the sampler's
+    default, said out loud)."""
+    if override:
+        with tempfile.TemporaryDirectory() as d:   # validate with the store's own loader (it reads <root>/goals.json)
+            shutil.copy(override, Path(d) / "goals.json")
+            goals = load_goals(SimpleNamespace(root=Path(d)))
+        print(f"goals: {len(goals)} from {override}")
+        return goals
+    if not (store.root / "goals.json").exists():
+        print(f"no goals.json for store {store.slug!r}: using the sampler's default goals")
+        return None
+    goals = load_goals(store)
+    print(f"goals: {len(goals)} from {store.root / 'goals.json'}")
+    return goals
 
 
 def summarize(records: list[dict], seconds: float) -> str:
@@ -68,7 +88,8 @@ async def main_async(a) -> int:
     edit = variants.load_edit(a.edit) if a.edit else None
     version = "B" if edit else "A"
     crowd_id = f"crowd-{Path(a.out).stem}"
-    personas = sample(a.n, a.seed)
+    goals = _load_goals(store, a.goals)
+    personas = sample(a.n, a.seed, goals=goals)
     prompt_commit = _git_short()
     out = Path(a.out)
     print("SMOKE TEST: not a pre-registered run (no baseline reuse, no circuit breaker); see the module docstring.")
@@ -144,6 +165,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--allocation", default="test2")
     p.add_argument("--concurrency", type=int, default=16)
+    p.add_argument("--goals", default=None, help="goals file (same format as the store's goals.json)")
     p.add_argument("--resume", action="store_true", help="append to an existing --out, skipping finished sessions")
     p.add_argument("--allow-dirty", action="store_true", help="skip the prompt_commit / clean prompt files check")
     p.add_argument("--gpu-usd-per-second", type=float, default=None)

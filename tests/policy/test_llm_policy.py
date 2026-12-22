@@ -26,7 +26,7 @@ from ecosim.world.page_reader import read  # noqa: E402
 from ecosim.world.store import load_store  # noqa: E402
 from ecosim_fakes import LINE, STATE, FakeLLM, Page, act, shopper  # noqa: E402,F401
 from ecosim.cognition.mental_state import MentalState  # noqa: E402
-from ecosim.cognition.prompts import HistoryItem  # noqa: E402
+from ecosim.cognition.prompts import HistoryItem, SeenTracker  # noqa: E402
 from ecosim.config.action_config import Action  # noqa: E402
 
 STORE = load_store("tamsin-hollow")
@@ -284,3 +284,69 @@ def test_model_calls_run_on_the_given_executor():
                     return await run_session(b, FakeLLM(script), PERSONAS[0], cfg(), base_url=srv.url, executor=ex)
     rec = run(go())
     assert rec["outcome"]["end"] == "leave" and names and names[0].startswith("ecosim-llm")
+
+
+def test_the_seen_block_reaches_every_prompt_and_grows():
+    llm = FakeLLM(lambda pg, n: shopper(pg))
+    rec = run(session(llm))
+    blocks = [c["messages"][2]["content"] for c in llm.calls]
+    assert all("Pages visited:" in b for b in blocks)
+    assert "Pages visited: this page." in blocks[0]
+    assert blocks[0].index("So far:") < blocks[0].index("Pages visited:") < blocks[0].index("Previous state:")
+    # after the first navigation the earlier page is named, and the page just left is in the list
+    assert "Pages visited: " in blocks[2] and not blocks[2].count("Pages visited: this page.")
+    assert len(llm.calls) == len(rec["steps"])
+
+
+def test_a_fork_carries_the_tracker_from_the_replayed_prefix():
+    full = run(session(FakeLLM(lambda pg, n: shopper(pg))))
+    k = 3
+
+    async def go(with_seen):
+        with V.apply(STORE, None) as srv:
+            async with Browser() as b:
+                actions = [Action.from_dict(s["action"]) for s in full["steps"][:k]]
+                r = await resume(b, srv.url + "/index.html", actions, store=STORE)
+                hist = [HistoryItem(a, i.target_role, i.target_name, i.navigated, None)
+                        for a, i in zip(actions, r.steps)]
+                rf = {"replay": r, "steps": full["steps"][:k], "session_id": full["session_id"], "history": hist,
+                      "state": MentalState.from_dict(full["steps"][k - 1]["state"])}
+                if with_seen:
+                    seen = SeenTracker()
+                    p2 = await b.open_page(srv.url + "/index.html")
+                    seen.observe(await read(p2))
+                    await p2.close()
+                    rf["seen"] = seen
+                llm = FakeLLM(lambda pg, n: shopper(pg))
+                await run_session(b, llm, PERSONAS[0], cfg(), base_url=srv.url, resume_from=rf)
+                return llm.calls[0]["messages"][2]["content"]
+    carried, fresh = run(go(True)), run(go(False))
+    assert "Pages visited: this page." in fresh
+    assert "Pages visited: this page." not in carried and "Pages visited:" in carried
+
+
+def test_a_forked_prompt_is_byte_identical_to_the_baseline_prompt_at_the_fork_step():
+    """Every path that rebuilds a prompt from a replay must feed the tracker the replayed pages (find_fork does)."""
+    import copy as _copy
+    from ecosim.simulation import baseline as BL
+    base_llm = FakeLLM(lambda pg, n: shopper(pg))
+    full = run(session(base_llm))
+    rec = _copy.deepcopy(full)
+    rec["outcome"]["end"] = "step_cap"          # makes find_fork stop one step before the end: a real fork
+    k = len(rec["steps"]) - 1
+    none = V.ChangedIds(frozenset(), frozenset(), frozenset())
+
+    async def go():
+        with V.apply(STORE, None) as srv:
+            async with Browser() as b:
+                fork = await BL.find_fork(b, srv.url, STORE, None, none, rec, "/index.html")
+                assert fork is not None and fork.step == k and fork.seen is not None
+                rf = {"replay": fork.replay, "steps": rec["steps"][:k], "session_id": rec["session_id"],
+                      "history": fork.history, "state": MentalState.from_dict(rec["steps"][k - 1]["state"]),
+                      "seen": fork.seen}
+                llm = FakeLLM(lambda pg, n: shopper(pg))
+                await run_session(b, llm, PERSONAS[0], cfg(), base_url=srv.url, resume_from=rf)
+                return llm.calls[0]["messages"]
+    forked = run(go())
+    assert forked == base_llm.calls[k]["messages"]
+    assert "already looked at" in forked[2]["content"] or "Not yet looked at" in forked[2]["content"]
