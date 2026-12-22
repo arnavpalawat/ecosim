@@ -113,7 +113,7 @@ def test_determinism_reports_both():
         sb = [{"step": 0, "action": {"type": "click", "target": "e-0"}, "target": None},
               {"step": 1, "action": {"type": "click", "target": "e-1" if i else "e-9"}, "target": None}]
         rs.append(rec(f"p{i}", i, "B", first=True, steps=sb))  # one sequence differs
-    d = sc.determinism_rate(rs, "A", "B")
+    d = sc.determinism_rate(rs, "A", "B", requested=10)
     assert d.sequence_differs == 1 and d.outcome_differs == 0 and d.sequence_rate == 0.1
     assert "nondeterministic" in d.verdict
 
@@ -160,14 +160,15 @@ def test_endings_flag_threshold_and_coherence():
 
 
 def _ok_results():
-    aa = sc.aa_null_symmetry(crowd((50, 5, 5), None, 100), "A", "B", n_boot=50)
+    aa = sc.aa_null_symmetry(crowd((50, 5, 5), None, 100), "A", "B", n_boot=50, requested=100)
+    det = sc.determinism_rate(crowd((50, 0, 0), None, 50), "A", "B", requested=50)
     mech = sc.mechanical_check(crowd((60, 40, 0), None, 150, edit="remove-add-to-cart"), "remove-add-to-cart", n_boot=50)
     d = (crowd((60, 30, 5), None, 200, edit="hide-price") + crowd((60, 30, 5), None, 200, edit="vague-cta")
          + crowd((60, 8, 8), None, 200, edit="pricing-below-fold"))
     inv = (crowd((60, 3, 3), None, 300, edit="paraphrase-copy") + crowd((60, 3, 3), None, 300, edit="reorder-footer")
            + crowd((40, 0, 0), None, 150, edit="rename-classes"))
     en = sc.ending_mix([rec(f"p{i}", i) for i in range(10)])
-    return {"aa": aa, "mechanical": mech, "defects": sc.defect_family(d, ["hide-price", "vague-cta", "pricing-below-fold"], n_boot=50),
+    return {"aa": aa, "determinism": det, "mechanical": mech, "defects": sc.defect_family(d, ["hide-price", "vague-cta", "pricing-below-fold"], n_boot=50),
             "invariance": sc.invariance_family(inv, ["paraphrase-copy", "reorder-footer", "rename-classes"], n_boot=50),
             "endings": en}
 
@@ -182,7 +183,7 @@ def test_go_all_pass_then_each_criterion_fails():
         assert [c.passed for c in sc.go_no_go(r).criteria][num - 1] is False   # not run
     # genuine failures
     r = dict(base)
-    r["aa"] = sc.aa_null_symmetry(crowd((50, 30, 2), None, 100), "A", "B", n_boot=50)
+    r["aa"] = sc.aa_null_symmetry(crowd((50, 30, 2), None, 100), "A", "B", n_boot=50, requested=100)
     assert not sc.go_no_go(r).criteria[0].passed
     r = dict(base)
     r["mechanical"] = sc.mechanical_check(crowd((60, 2, 2), None, 100, edit="m"), "m", n_boot=50)
@@ -267,7 +268,7 @@ def test_unusable_flows_into_family_aa_invariance_and_go():
 
 def test_aa_with_zero_discordant_pairs_passes_but_is_labelled_a_pipeline_check():
     rs = [rec(f"z{i}", i, v, first=i % 2 == 0, crowd="c1" if v == "A" else "aa") for i in range(40) for v in "AB"]
-    r = sc.aa_null_symmetry(rs, "A", "B")
+    r = sc.aa_null_symmetry(rs, "A", "B", requested=40)
     assert r.passed and r.p_value == 1.0 and "pipeline check" in r.verdict
 
 
@@ -399,3 +400,112 @@ def test_mechanical_check_fails_when_add_to_cart_does_not_fall():
         recs.append(rec(f"m{i}", i, "A", None, first=True, atc=True))
         recs.append(rec(f"m{i}", i, "B", "remove-add-to-cart", first=False, atc=True, exposed_at=3))
     assert not sc.mechanical_check(recs, "remove-add-to-cart", n_boot=50).passed
+
+
+# ---- review fixes (A6): minimum n for 4a, exactly the attempted personas, baseline errors, funnel, limits
+
+def _rerun(n, crowd_id="aa", flips=0):
+    off = 0 if crowd_id == "det" else 500            # determinism: same seeds; null symmetry: fresh seeds
+    base = [rec(f"p{i}", i, crowd="base", first=i % 2 == 0) for i in range(n)]
+    re_ = [rec(f"p{i}", off + i, crowd=crowd_id, first=(i % 2 == 0) != (i < flips)) for i in range(n)]
+    return base, re_
+
+
+def test_4a_needs_90_percent_of_requested_pairs_or_is_incomplete_not_a_pass():
+    base, re_ = _rerun(269)
+    a, b = {"crowd_id": "base"}, {"crowd_id": "aa"}
+    r = sc.aa_null_symmetry(base + re_, a, b, n_boot=50, requested=300)
+    assert r.required == 270 and r.incomplete and not r.passed and "incomplete (269" in r.verdict
+    base, re_ = _rerun(270)
+    r = sc.aa_null_symmetry(base + re_, a, b, n_boot=50, requested=300)
+    assert r.passed and not r.incomplete
+    # determinism: 44 of 50 is incomplete, 45 is complete
+    b44, r44 = _rerun(44, "det")
+    assert sc.determinism_rate(b44 + r44, a, {"crowd_id": "det"}, requested=50).incomplete
+    b45, r45 = _rerun(45, "det")
+    assert not sc.determinism_rate(b45 + r45, a, {"crowd_id": "det"}, requested=50).incomplete
+
+
+def test_go_criterion_1_fails_on_an_incomplete_4a_even_with_pairs():
+    base, re_ = _rerun(200)
+    a, b = {"crowd_id": "base"}, {"crowd_id": "aa"}
+    aa = sc.aa_null_symmetry(base + re_, a, b, n_boot=50, requested=300)
+    bd, rd = _rerun(50, "det")
+    det = sc.determinism_rate(bd + rd, a, {"crowd_id": "det"}, requested=50)
+    c1 = sc.go_no_go({"aa": aa, "determinism": det}).criteria[0]
+    assert not c1.passed and "200 of 300" in c1.reason
+    base, re_ = _rerun(300)
+    aa = sc.aa_null_symmetry(base + re_, a, b, n_boot=50, requested=300)
+    assert sc.go_no_go({"aa": aa, "determinism": det}).criteria[0].passed
+    assert not sc.go_no_go({"aa": aa}).criteria[0].passed                       # determinism not run
+    bd, rd = _rerun(30, "det")
+    det30 = sc.determinism_rate(bd + rd, a, {"crowd_id": "det"}, requested=50)
+    assert not sc.go_no_go({"aa": aa, "determinism": det30}).criteria[0].passed
+
+
+def test_extra_b_records_are_an_error_not_silently_scored():
+    recs = crowd((50, 5, 5), None, 100, edit="hide-price")
+    ids = sorted({r["persona"]["persona_id"] for r in recs})
+    ok = sc.pairs(recs, edit="hide-price", attempted=ids)
+    assert ok.n == 100
+    with pytest.raises(sc.ExtraRecords, match="did not attempt"):
+        sc.pairs(recs, edit="hide-price", attempted=ids[:90])
+    with pytest.raises(sc.ExtraRecords):
+        sc.defect_family(recs, ["hide-price"], attempted={"hide-price": ids[:90]})
+    # extra A records (baseline personas beyond the attempted ones) are simply out of scope, and counted
+    assert sc.pairs(recs, edit="hide-price", attempted=ids).n_a == 100
+
+
+def test_baseline_errors_that_were_never_forked_count_toward_the_5_percent_cutoff():
+    """Baseline errors have no B session (compare_edit never forks them): 10 of 100 attempted is unusable."""
+    recs = []
+    for i in range(100):
+        bad = i < 10
+        recs.append(rec(f"b{i}", i, "A", None, first=True, error=bad))
+        if not bad:
+            recs.append(rec(f"b{i}", i, "B", "paraphrase-copy", first=True, exposed_at=3))
+    ids = [f"b{i}" for i in range(100)]
+    without = sc.pairs(recs, edit="paraphrase-copy")
+    assert not without.unusable                                   # the old blind spot
+    ps = sc.pairs(recs, edit="paraphrase-copy", attempted=ids)
+    assert ps.unusable and ps.error_share_a == pytest.approx(0.10) and ps.counts()["baseline_errors_never_forked"] == 10
+    r = sc.invariance_family(recs, ["paraphrase-copy"], sample_sizes={"paraphrase-copy": sc.SampleSize(
+        "invariance", 100, 0.0, 1, 1, 1, 300, 90, None, False)}, attempted={"paraphrase-copy": ids}, n_boot=50)
+    assert r.results["paraphrase-copy"].classification == "unusable"
+
+
+def test_funnel_keeps_the_baseline_crowd_apart_from_its_reruns():
+    base = [rec(f"p{i}", i, crowd="base", first=True) for i in range(10)]
+    det = [rec(f"p{i}", i, crowd="det", first=False) for i in range(5)]
+    f = sc.funnel(base + det, "base")
+    assert f["A"].sessions == 10 and f["A"].first_step_rate == 1.0
+    assert f["det (A)"].sessions == 5 and f["det (A)"].first_step_rate == 0.0
+    assert sc.funnel(base + det)["A"].sessions == 15                       # the old pooled behaviour is opt-out only
+
+
+def test_low_exposure_neutral_edit_is_labelled_next_to_its_verdict():
+    recs = []
+    for i in range(100):
+        recs.append(rec(f"n{i}", i, "A", None, first=i % 2 == 0))
+        recs.append(rec(f"n{i}", i, "B", "rename-classes", first=i % 2 == 0, exposed_at=3 if i < 5 else None))
+    r = sc.invariance_test(recs, "rename-classes", n_boot=50)
+    assert r.low_exposure and r.verdict.startswith("low exposure: mostly unchanged sessions")
+    recs2 = [dict(x, first_exposure_step=3 if x["page_version"] == "B" else None) for x in recs]
+    assert not sc.invariance_test(recs2, "rename-classes", n_boot=50).low_exposure
+
+
+def test_report_prints_secondary_outcomes_exposure_and_the_known_limits():
+    roles = {"mechanical": "m", "defects": ("d1", "d2", "d3"), "invariance": ("n1", "n2", "n3")}
+    recs = []
+    for e in ("m", "d1", "d2", "d3", "n1", "n2", "n3"):
+        for i in range(100):
+            recs.append(rec(f"{e}{i}", i, "A", None, first=i % 2 == 0, atc=i % 2 == 0, crowd="base"))
+            recs.append(rec(f"{e}{i}", i, "B", e, first=i % 2 == 0, atc=i % 4 == 0, crowd="base",
+                            exposed_at=2 if i < 30 else None))
+    rep = sc.score(recs, baseline_crowd="base", roles=roles, n_boot=50)
+    md = sc.render_markdown(rep, commit="c")
+    assert "Paired add-to-cart rate" in md and "Paired leave rate" in md
+    assert "30 of 100 scored B sessions were forked" in md and "70 never saw" in md
+    assert "SECONDARY, exposed-only effect" in md
+    assert "## Known limits (pre-registration section 7)" in md
+    assert sum(1 for x in sc.KNOWN_LIMITS if x in md) == 6 == len(sc.KNOWN_LIMITS)
