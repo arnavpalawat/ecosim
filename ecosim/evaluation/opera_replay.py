@@ -109,10 +109,10 @@ def _sample_for(pool: list[dict], user_id: str, seed: int) -> list[dict]:
     return out
 
 
-def _counts(entries: list[dict], pool_n: int, users: int) -> dict:
+def _counts(entries: list[dict], pool_n: int, users: int, pool_types: dict | None = None) -> dict:
     u = sum("uniform" in e["tags"] for e in entries)
     r = sum("rare" in e["tags"] for e in entries)
-    return {"users": users, "pool": pool_n, "uniform": u, "rare": r,
+    return {"users": users, "pool": pool_n, "pool_by_type": pool_types or {}, "uniform": u, "rare": r,
             "both": sum(len(e["tags"]) == 2 for e in entries), "total": len(entries),
             "by_type": dict(Counter(e["true"] for e in entries))}
 
@@ -129,10 +129,11 @@ def build_sample(split: dict, seed: int = SAMPLE_SEED, *, data_dir=None, write: 
     result: dict[str, Any] = {"licence": LICENCE, "label": LABEL, "seed": seed, "split_hash": split["hash"]}
     counts = {}
     for name in ("test", "tuning"):
-        entries, pool_n, seqs = [], 0, []
+        entries, pool_n, seqs, pool_types = [], 0, [], Counter()
         for uid in split[name]:
             pool = user_pool(uid, by_user.get(uid, []), data_dir)
             pool_n += len(pool)
+            pool_types.update(e["true"] for e in pool)
             entries += _sample_for(pool, uid, seed)
             if name == "tuning":
                 cur: dict[str, list[str]] = {}
@@ -140,7 +141,7 @@ def build_sample(split: dict, seed: int = SAMPLE_SEED, *, data_dir=None, write: 
                     cur.setdefault(e["session_id"], []).append(e["true"])
                 seqs += list(cur.values())
         result[name] = entries
-        counts[name] = _counts(entries, pool_n, len(split[name]))
+        counts[name] = _counts(entries, pool_n, len(split[name]), dict(pool_types))
         if name == "tuning":
             result["baseline_fit"] = _bl.fit(seqs).to_dict()
     result["counts"] = counts
@@ -505,20 +506,26 @@ def _compare(items_a, items_b, n_perm, seed, alternative="greater") -> dict:
 
 def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list[dict]], *, n_boot: int = 10000,
                  n_perm: int = 10000, seed: int = SAMPLE_SEED, alpha: float = 0.05, margin: float = 0.03,
-                 decision_level: float = 0.975) -> dict:
+                 decision_level: float = 0.975, merge_counts: dict | None = None) -> dict:
     """Score every predictor on the steps they all have, and apply the section 3 decision rule (with A3's levels).
 
     ``rows_by_model``: LLM replay rows keyed by model name. ``baselines``: B0-B3 rows (``baselines.baseline_rows``) and,
     when it has been run, ``"B4"`` (the picked model with variant ``no_persona``). Macro recall is over the six
     classes, pooled over uniform plus rare steps; intervals are cluster-BCa over users; model comparisons are the
-    paired-swap permutation test; the decision rule uses a one-sided ``decision_level`` BCa bound (A3: 97.5%)."""
+    paired-swap permutation test; the decision rule uses a one-sided ``decision_level`` BCa bound (A3: 97.5%).
+
+    ``merge_counts`` ({type: true steps}) decides the rare-type merge (fewer than 20 -> ``other``). A4 reports it on
+    the whole test step pool (no class under 20); the sample itself has fewer ``back`` steps. Pass the pool counts
+    (``sample["counts"]["test"]["pool_by_type"]``) to follow A4; default: the scored steps' own counts."""
     allp = {**rows_by_model, **baselines}
     users, by, dropped = _align(allp)
     truth = [by[next(iter(by))][k]["true"] for ks in users.values() for k in ks] if by else []
-    mapping, merged = _st.merge_rare_labels(truth, list(CLASSES), 20)
+    basis = [c for c, n in merge_counts.items() for _ in range(n)] if merge_counts else truth
+    mapping, merged = _st.merge_rare_labels(basis, list(CLASSES), 20)
     met = {n: _predictor_metrics(n, by[n], users, mapping, merged, n_boot, seed) for n in allp}
     out: dict[str, Any] = {"label": LABEL, "licence": LICENCE, "n_steps": len(truth), "n_users": len(users),
                            "dropped_unaligned": dropped, "merged_classes": merged, "mapping": mapping,
+                           "merge_basis": "pool counts" if merge_counts else "scored steps",
                            "models": list(rows_by_model), "baselines": list(baselines),
                            "prompt_commits": sorted({r.get("prompt_commit") for rows in rows_by_model.values()
                                                      for r in rows if r.get("prompt_commit")}),
@@ -615,8 +622,10 @@ def render_markdown(score: dict, title: str = "Test 1 report") -> str:
         L.append(f"| {n} | {_f(p['macro_recall'])} | {_f(p['macro_recall_ci95'][0])} to {_f(p['macro_recall_ci95'][1])} | "
                  f"{_f(p['uniform_accuracy'])} | {_f(p['uniform_accuracy_ci95'][0])} to {_f(p['uniform_accuracy_ci95'][1])} | "
                  f"{_f(p['invalid_rate'])} | {_usd(p['usd_per_step'])} | {_f(p['seconds_per_step'], False, 2)} |")
-    L += ["", "Merged into `other` (fewer than 20 true steps): "
-          + (", ".join(c for c, m in score["mapping"].items() if m != c) or "none"), "",
+    thin = [f"{c} (n={v['support']})" for c, v in P[names[0]]["recall_by_class"].items() if v["support"] < 20] if names else []
+    L += ["", f"Merged into `other` (fewer than 20 true steps, counted on the {score['merge_basis']}): "
+          + (", ".join(c for c, m in score["mapping"].items() if m != c) or "none"),
+          ("Classes with fewer than 20 scored steps (their recall is noisy): " + ", ".join(thin)) if thin else "", "",
           "## Per-class recall (uniform plus rare steps)", "",
           "| Predictor | " + " | ".join(f"{c} (n={P[names[0]]['recall_by_class'][c]['support']})" for c in score["merged_classes"]) + " |",
           "|---|" + "---|" * len(score["merged_classes"])] if names else []

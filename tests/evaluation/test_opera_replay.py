@@ -452,3 +452,14 @@ def test_real_sample_counts_match_a4(monkeypatch):
     assert c["users"] == 44 and c["pool"] == 21565 and c["rare"] == 561 and c["uniform"] <= 880
     assert c["by_type"]["leave"] + c["by_type"]["click_purchase"] >= 561
     assert s["counts"]["tuning"]["users"] == 10
+
+
+def test_merge_basis_can_follow_the_pool_counts():
+    es = _synthetic()
+    perfect = _rows(es, lambda e: e["true"])
+    b = _rows(es, lambda e: "scroll_to")
+    pool = {c: 1000 for c in CL} | {"back": 5}
+    sc = R.score_replay({"m": perfect}, {"B1": b, "B3": b}, n_boot=50, n_perm=200, merge_counts=pool)
+    assert sc["mapping"]["back"] == "other" and sc["merge_basis"] == "pool counts" and "other" in sc["merged_classes"]
+    assert sc["predictors"]["m"]["macro_recall"] == 1.0  # a rare type predicted for a rare type is right
+    assert R.score_replay({"m": perfect}, {"B1": b, "B3": b}, n_boot=50, n_perm=200)["mapping"]["back"] == "back"
