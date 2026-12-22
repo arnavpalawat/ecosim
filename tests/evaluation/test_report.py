@@ -254,6 +254,14 @@ def test_dev_labels_are_incomplete(tmp_path, real):
     assert rep["deviations"]["dev_runs"]
     no_flag = _edit(real["t1"], lambda d: d.pop("dev"))
     assert build(tmp_path, real, t1=no_flag)["overall"] == R.INCOMPLETE          # cannot be told from a dev run
+    def as_written(d):                # what test2.write_report writes for a run with a dev stage
+        d.update(dev=True, dev_stages=["baseline"])
+        d["provenance"]["dev_stages"] = ["baseline"]
+        d["stages"]["baseline"]["dev"] = True
+        d["scorer"]["results"]["go"]["all_pass"] = False
+    rep = build(tmp_path, real, t2=_edit(real["t2"], as_written))
+    assert rep["overall"] == R.INCOMPLETE and any("`baseline`" in x for x in rep["deviations"]["dev_runs"])
+    assert "`baseline` ran in a development run" in R.render_markdown(rep).split("### Development runs")[1]
     for fn in (lambda d: d["provenance"].update(dev=True), lambda d: d["stages"]["baseline"].update(dev=True),
                lambda d: next(e for e in d["invocations"] if e["event"] == "start")["args"].update(dev=True)):
         rep = build(tmp_path, real, t2=_edit(real["t2"], fn))
@@ -488,7 +496,8 @@ def test_the_real_writers_still_produce_the_fields_the_report_reads(real):
     """Fails when a writer renames or drops a field this report depends on (their formats are not ours to change)."""
     t2 = real["t2"]
     assert {"status", "label", "provenance", "stages", "incomplete_stages", "invocations", "redrawn_stages",
-            "scorer"} <= set(t2)
+            "scorer", "dev", "dev_stages"} <= set(t2)
+    assert t2["dev"] is False and "dev" in next(e for e in t2["invocations"] if e["event"] == "start")["args"]
     assert {"commit", "dirty", "model", "prompt_commit", "records_match_config", "goals_sha256",
             "goals_sha256_in_baseline_meta"} <= set(t2["provenance"])
     sc = t2["scorer"]

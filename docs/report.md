@@ -57,8 +57,8 @@ decided (two defects pass and the third is incomplete: T2.3 is NOT RUN).
   no Test 1 report, no Test 2 report, no checker report, no spend ledger; Test 1 labelled `dev`, or with no `dev` field,
   or with a number of models other than two, or scored on a number of users other than 44 (A1), or with dropped steps,
   or with no prompt commit, or with rule 4 or rule 5 not applied, or a run sidecar that says dev or stopped; Test 2 with
-  a status other than `complete`, an incomplete stage, a re-drawn stage, any `dev` label, or a go criterion that is NOT
-  RUN; a checker run that was stopped.
+  a status other than `complete`, an incomplete stage, a re-drawn stage, any `dev` label (the report's `dev` or `dev_stages`, a stage marker's `dev`, an invocation's
+  `dev`), or a go criterion that is NOT RUN; a checker run that was stopped.
 - Two **pre-registered stops are not "incomplete"**, because the pre-registration itself says to stop: Test 1 finds no
   usable model (rules 2 to 5 and Test 2 are then NOT RUN by design); 4a does not pass (criteria 2 to 4 and the checker
   are then NOT RUN by design). Both give NO-GO.
@@ -82,7 +82,7 @@ The checker tier is shown under the verdict with section 5's sentence. Its numbe
 3. Test 1's prompt commit and Test 2's prompt commit are not the same commit (one hash a prefix of the other).
 4. Test 2's model is not Test 1's pick: neither the pick's label nor a served model id in the pick's run sidecar.
 5. `docs/frozen_prompt.json` exists and its commit is not the prompt commit of Test 1 or of Test 2 (or names none).
-6. Test 2's go/no-go block does not hold exactly criteria 1 to 5, contradicts its own overall line, or marks a
+6. Test 2's go/no-go block does not hold exactly criteria 1 to 5, contradicts its own overall line (except in a dev report, whose writer forces that line), or marks a
    criterion passed whose result is missing.
 7. Test 1 was scored with an alpha, margin or level other than the pre-registered 0.05, 0.03 and 0.975.
 8. An input does not carry its label (not a Test 1 or Test 2 output), or the pre-registration's amendment headings do
@@ -167,7 +167,6 @@ Lines added to the selected row when they apply:
 | Test 1 scored on the 44 test users | which sample was scored (`test` or `tuning`); the report checks the user count (44) instead | same |
 | "Test 2 runs once, on the picked model" (section 0) | the served model id of each Test 1 model; today only in the local run sidecar, so the report needs `--test1-sidecars` whenever the pick's label is not the served name | same |
 | "Every restart is logged" (section 3) | the number of restarts per model; today only in the local sidecar | same |
-| development runs are labelled | any `dev` label in Test 2's `report.json`, stage markers or run log (Test 1 has one); the report honours `provenance.dev`, a stage's `dev` and an invocation's `dev` if they appear | `ecosim/evaluation/test2.py` (Test 2 lane) |
 | go criterion 5, "or it's explained to the human" | a recorded `warning_explained`; the runner never passes it to `go_no_go`, so with the warning raised criterion 5 can only read NOT MET | `ecosim/evaluation/test2.py`, `ecosim_test2.py` (Test 2 lane) |
 | section 6's commit hash, for the checker | the code commit and prompt commit in the checker's report | `ecosim/evaluation/checker.py` (checker lane) |
 | rule 4's second sentence (the next cheapest eligible model goes through Test 2) | a second Test 2 run's report; the generator reads one Test 2 and would refuse a model that is not the pick | needs an amendment and a change here |

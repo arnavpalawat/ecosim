@@ -471,7 +471,11 @@ def _test2(t2: Optional[dict]) -> dict:
     R = (sc or {}).get("results") or {}
     go = R.get("go") or {}
     crit = {c.get("number"): c for c in go.get("criteria") or []}
-    if sc and (sorted(crit) != [1, 2, 3, 4, 5] or bool(go.get("all_pass")) != all(c.get("passed") for c in crit.values())):
+    dev_stages = [str(s) for s in (t2.get("dev_stages") or prov.get("dev_stages") or [])]
+    is_dev = bool(t2.get("dev") or prov.get("dev") or dev_stages)
+    # a dev report's overall line is forced to "not met" by its writer, whatever the criteria say: not a contradiction
+    if sc and (sorted(crit) != [1, 2, 3, 4, 5] or (not is_dev and bool(go.get("all_pass"))
+                                                   != all(c.get("passed") for c in crit.values()))):
         raise ReportRefused("Test 2's go/no-go block does not hold exactly criteria 1 to 5, or its overall line "
                             "contradicts them")
     aa, det, me, en = R.get("aa"), R.get("determinism"), R.get("mechanical"), R.get("endings")
@@ -537,13 +541,14 @@ def _test2(t2: Optional[dict]) -> dict:
                        "records_after": x.get("records_after")} for x in t2.get("redrawn_stages") or []]
     for x in out["redrawn"]:
         inc.append(f"Test 2 stage `{x['stage']}` was deleted and drawn again ({x['time']})")
-    # development labels: none of today's writers sets one; any of these, if a writer adds it, makes it incomplete
-    if prov.get("dev"):
-        out["dev_runs"].append("the run's provenance is labelled dev")
+    # development labels (test2.py: a run without a frozen prompt): on the report, on a stage marker, on an invocation
     stages = t2.get("stages") or {}
-    for st, v in stages.items():
-        if isinstance(v, dict) and v.get("dev"):
-            out["dev_runs"].append(f"stage `{st}` is labelled dev")
+    marked = [st for st, v in list(stages.items()) + list((t2.get("incomplete_stages") or {}).items())
+              if isinstance(v, dict) and v.get("dev")]
+    for st in sorted(set(dev_stages) | set(marked)):
+        out["dev_runs"].append(f"stage `{st}` ran in a development run (no frozen prompt)")
+    if is_dev and not out["dev_runs"]:
+        out["dev_runs"].append("the report is labelled dev")
     ends = {e.get("invocation"): e for e in t2.get("invocations") or [] if e.get("event") == "end"}
     commits = set()
     for e in t2.get("invocations") or []:
@@ -897,8 +902,7 @@ def render_markdown(rep: dict) -> str:
     else:
         L.append("None logged.")
     L += ["", "### Development runs", ""]
-    L += [f"- {x}" for x in dev["dev_runs"]] or ["None labelled in the inputs. Test 1's report carries a `dev` flag; "
-                                                "Test 2's writers set no such label today (docs/report.md, gaps)."]
+    L += [f"- {x}" for x in dev["dev_runs"]] or ["None labelled in the inputs."]
     L += ["", "### Re-drawn stages", ""]
     L += [f"- `{x['stage']}`: {x['records_before']} records before, {x['records_after']} after, at {x['time']}."
           for x in dev["test2_redrawn_stages"]] or ["None."]
