@@ -728,8 +728,7 @@ def test_static_mode_of_the_same_live_page_allows_everything_in_view(env):
         footer_static = next(e for e in static.elements if e.id == first_below_fold(live, "link").id)
         validate(A("click", footer_static.id), static, can_go_back=False)
         for s in static.sections:
-            with pytest.raises(IllegalAction):
-                validate(A("scroll_to", s.id), static, can_go_back=False)
+            validate(A("scroll_to", s.id), static, can_go_back=False)   # static mode: every section (decision 0018)
     env.with_page(PROD, body)
 
 

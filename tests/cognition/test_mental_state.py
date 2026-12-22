@@ -346,9 +346,11 @@ def test_step_schema_rejects_illegal_action_target():
     schema = step_schema(obs, can_go_back=False)
     bad = {"state": state_dict(), "action": {"type": "click", "target": "e-00000000"}}
     assert not accepts(bad, schema)
-    # a section id is not a click target; scroll_to is never legal in static mode
+    # a section id is not a click target, but in static mode it is a legal scroll_to target (decision 0018)
     sec = obs.sections[0].id
-    assert not accepts({"state": state_dict(), "action": {"type": "scroll_to", "target": sec}}, schema)
+    assert not accepts({"state": state_dict(), "action": {"type": "click", "target": sec}}, schema)
+    assert accepts({"state": state_dict(), "action": {"type": "scroll_to", "target": sec}}, schema)
+    assert not accepts({"state": state_dict(), "action": {"type": "scroll_to", "target": "s-deadbeef"}}, schema)
     # an option the select does not offer
     size = element(obs, "select", "Size")
     assert not accepts({"state": state_dict(),

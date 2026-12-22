@@ -15,7 +15,7 @@ Modules: `ecosim/config/action_config.py` (the vocabulary: pure data and validat
 | `select_option` | `target`: element id, `value`: option text | the element is an in-view `select`, not disabled; `value` is one of its `options` and differs from the current value | selects it |
 | `set_quantity` | `target`: element id, `value`: int | the element is an in-view `number` input, not disabled; 1 ≤ value ≤ 99, differs from the current value, and within the input's own `min`/`max` | sets the number and fires input/change events |
 | `search` | `target`: element id, `text`: 1–100 chars | the element is an in-view `textbox`, not disabled | types the text and submits (Enter) |
-| `scroll_to` | `target`: section id | the section exists and is **not** in view | scrolls so the section's top is at the top of the viewport (clamped to the page) |
+| `scroll_to` | `target`: section id | the section exists and, in layout mode, is **not** in view; in static mode every section is legal | scrolls so the section's top is at the top of the viewport (clamped to the page) |
 | `back` | — | the page has history to go back to | browser back |
 | `read` | — | always | nothing changes; the shopper spends a step reading what's on screen |
 | `leave` | — | always | ends the session |
@@ -44,7 +44,9 @@ validate(action: Action, obs: Observation, *, can_go_back: bool) -> None   # rai
   ids, and whose `select_option` values are enums per target. The LLM's output is then legal by construction, except
   for the quantity's page-specific `min`/`max`, which the executor checks.
 - Legality is computed **from the observation alone**, so it works in static mode too (5.2 needs this for OPeRA).
-  In static mode there's no viewport, so every element counts as in view and `scroll_to` is never legal.
+  In static mode there's no viewport, so every element counts as in view and `scroll_to` is legal for **every**
+  section (it means "move on to that part of the page"; changed 2026-12-22). `back` follows the caller's
+  `can_go_back` in both modes.
 - Only what the shopper can see is actionable: an element in a section that isn't in view isn't a legal target. The
   shopper has to `scroll_to` it first. (This is what makes "below the fold" matter.)
 
@@ -110,5 +112,10 @@ On the mock store (`stores/tamsin-hollow`), through the real browser:
   entry wins. `purchase_intent` is exactly `purchase_kind is not None` (False when `store` is None).
 - **A stale observation whose target still resolves** (same id, same role and name) is executed normally: ids are
   the contract. `StaleObservation` is raised only when the id no longer resolves.
+
+- **Static-mode `scroll_to` (2026-12-22, decision 0018):** it was never legal in static mode, but Test 1 (OPeRA) is
+  static and 78% of its recorded steps are scrolls, so the model could never predict the most common action. Now it
+  is legal for every section in static mode; layout mode is unchanged (only sections not in view). `validate`,
+  `legal_actions` and `action_schema` share the one predicate (`_scroll_ok`).
 
 Out of scope for 1.4: choosing actions (2.x), step caps and session outcomes (2.5), OPeRA mapping (5.2).

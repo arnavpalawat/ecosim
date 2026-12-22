@@ -227,12 +227,27 @@ def test_static_mode_every_element_counts_as_in_view(product):
     validate(A("click", cart.id), product, can_go_back=False)
 
 
-def test_static_mode_scroll_to_is_never_legal(product, play):
+def test_static_mode_scroll_to_is_legal_for_every_section(product, play):
+    # no viewport in static mode: scroll_to means "move on to that part of the page" (decision 0018)
     for obs in (product, play):
-        assert obs.sections
+        assert obs.mode == "static" and obs.sections
         for s in obs.sections:
-            with pytest.raises(IllegalAction):
-                validate(A("scroll_to", s.id), obs, can_go_back=True)
+            validate(A("scroll_to", s.id), obs, can_go_back=False)
+            validate(A("scroll_to", s.id), obs, can_go_back=True)
+        assert legal_actions(obs, can_go_back=False).scroll_to == tuple(s.id for s in obs.sections)
+
+
+def test_static_mode_scroll_to_rejects_unknown_ids(product):
+    for bad in ("s-deadbeef", "", link_to(product, "/cart.html").id):
+        with pytest.raises(IllegalAction):
+            validate(A("scroll_to", bad), product, can_go_back=True)
+
+
+def test_static_mode_back_follows_can_go_back(product):
+    validate(A("back"), product, can_go_back=True)
+    with pytest.raises(IllegalAction):
+        validate(A("back"), product, can_go_back=False)
+    assert legal_actions(product, can_go_back=True).back and not legal_actions(product, can_go_back=False).back
 
 
 def test_click_legal_on_link_button_checkbox_radio(play):
@@ -348,9 +363,10 @@ def test_legal_actions_content_matches_validate(product):
     la = legal_actions(product, can_go_back=False)
     strings = flatten_strings(la)
     legal_ids = {e.id for e in product.elements if e.role in ("link", "button")}
-    # every clickable target is listed; non-actionable ids (e.g. sections) are not
+    # every clickable target is listed; section ids appear only as scroll_to targets (all of them, in static mode)
     assert legal_ids <= strings
-    assert not ({s.id for s in product.sections} & strings)
+    assert not ({s.id for s in product.sections} & flatten_strings(dataclasses.replace(la, scroll_to=())))
+    assert set(la.scroll_to) == {s.id for s in product.sections}
     # select options per element are listed
     assert {"12 x 16 in", "18 x 24 in"} <= strings
     assert "No such option" not in strings
@@ -452,11 +468,13 @@ def test_schema_back_branch_follows_can_go_back(product, back):
     assert accepts({"type": "read"}, sch) and accepts({"type": "leave"}, sch)
 
 
-def test_schema_static_mode_has_no_scroll_to(product, play):
+def test_schema_static_mode_accepts_scroll_to_any_section(product, play):
     for obs in (product, play):
         sch = action_schema(obs, can_go_back=True)
         for s in obs.sections:
-            assert not accepts({"type": "scroll_to", "target": s.id}, sch)
+            assert accepts({"type": "scroll_to", "target": s.id}, sch)
+        assert not accepts({"type": "scroll_to", "target": "s-deadbeef"}, sch)
+        assert not accepts({"type": "scroll_to", "target": obs.elements[0].id}, sch)
 
 
 def test_schema_omits_branches_with_no_legal_target():

@@ -7,7 +7,8 @@
     metric_type(action, purchase_intent) -> str          one of the nine metric types of pre-registration section 2
 
 Legality is a pure function of the observation (plus the caller's ``can_go_back``), so it works for static-mode
-observations too: there every element counts as in view and ``scroll_to`` is never legal. The three functions share
+observations too: there every element counts as in view, and ``scroll_to`` is legal for every section (no viewport,
+so it means "move on to that part of the page"; changed 2026-12-22, decision 0018). The three functions share
 one set of predicates (``_click_ok`` ...), so the schema and ``validate`` cannot disagree. The one deliberate
 looseness is the quantity: the observation does not carry an input's own min/max or (in the schema) its current
 value, so the schema accepts any integer 1..99 for an actionable number input; ``validate`` additionally refuses
@@ -159,7 +160,8 @@ def _search_ok(el, secs) -> bool:
 
 
 def _scroll_ok(sec, obs) -> bool:
-    return obs.mode == "layout" and sec.in_view is False
+    """Layout mode: only a section not in view. Static mode (no viewport): every section."""
+    return obs.mode != "layout" or sec.in_view is False
 
 
 def _int_value(s: Any) -> int | None:
@@ -230,8 +232,6 @@ def validate(action: Action, obs, *, can_go_back: bool) -> None:
         sec = secs.get(target)
         if sec is None:
             raise IllegalAction(f"scroll_to: {target!r} is not a section of this page")
-        if obs.mode != "layout":
-            raise IllegalAction("scroll_to: there is no viewport in static mode")
         if not _scroll_ok(sec, obs):
             raise IllegalAction(f"scroll_to: section {sec.heading or target!r} is already in view")
         return
