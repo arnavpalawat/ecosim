@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Playground</title>
+<style>body{font:16px/1.4 sans-serif;margin:0;padding:0 24px}section{padding:12px 0}button,select,input{font-size:16px;padding:8px;margin:4px}</style>
+</head><body>
+<main>
+<section>
+<h1>Playground</h1>
+<p>Top section. Status: <span id="status">idle</span></p>
+<button id="enabled" type="button" onclick="document.getElementById('status').textContent='enabled clicked'">Enabled action</button>
+<button id="disabled" type="button" disabled>Disabled action</button>
+<a href="http://example.com/away">Away link</a>
+<a href="/fx/other.html">Local link</a>
+<div><label><input type="checkbox" id="gift"> Gift wrap</label></div>
+<div><label><input type="radio" name="pick" id="pick1"> Pick me</label></div>
+<div><label for="amt">Amount</label><input id="amt" type="number" min="2" max="5" value="3"></div>
+<div><label for="plain">Plain count</label><input id="plain" type="number" value="1"></div>
+<div><label for="col">Colour</label><select id="col"><option>Red</option><option>Green</option><option>Blue</option></select></div>
+<div><label for="lock">Locked colour</label><select id="lock" disabled><option>Red</option><option>Green</option></select></div>
+<form action="/fx/results.html" method="get"><label for="q">Search the store</label><input id="q" name="q" type="search"></form>
+</section>
+<section><h2>Middle</h2><p>Spacer.</p><div style="height:1800px"></div></section>
+<section><h2>Far below</h2>
+<button id="far" type="button" onclick="document.title='far clicked'">Far button</button>
+<select id="farsel" aria-label="Far select"><option>A</option><option>B</option></select>
+<div style="height:900px"></div></section>
+<section><h2>Last</h2><p>The end.</p><a href="/fx/other.html">Last link</a></section>
+</main>
+</body></html>
