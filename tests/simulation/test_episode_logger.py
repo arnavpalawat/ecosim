@@ -159,16 +159,22 @@ def test_static_mode_none_and_no_secrets():
     assert "sha256:" in r["steps"][0]["obs_hash"]
 
 
-def S(i, heading, a, b):
-    return Section(i, heading, 1 if heading else 0, "", [], a, b, True, "in_view")
+def S(i, heading, a, b, tag=""):
+    return Section(i, heading, 1 if heading else 0, "", [], a, b, True, "in_view", tag)
 
 
 def test_section_in_focus_rules():
-    # headless header/nav/footer ignored; hero wins at scroll 0
-    secs = [S("h", "", 0, 64), S("n", "", 19, 44), S("hero", "Hero", 64, 648), S("f", "Feat", 648, 1094)]
+    # header/nav/footer (by tag) ignored; hero wins at scroll 0
+    secs = [S("h", "", 0, 64, "header"), S("n", "", 19, 44, "nav"), S("hero", "Hero", 64, 648, "section"),
+            S("f", "Feat", 648, 1094, "section")]
     assert section_in_focus(obs(sections=secs)) == "hero"
-    # nothing headed in view -> headless fallback
-    assert section_in_focus(obs(sections=[S("h", "", 0, 64), S("x", "Far", 2000, 2100)])) == "h"
+    # nothing else in view -> the chrome fallback
+    assert section_in_focus(obs(sections=[S("h", "", 0, 64, "header"), S("x", "Far", 2000, 2100, "section")])) == "h"
+    # a footer WITH a heading is still ignored while real content is in view
+    assert section_in_focus(obs(sections=[S("a", "Body", 0, 300, "section"), S("f", "About the shop", 300, 800, "footer")])) == "a"
+    # a headingless content section now counts (it is not chrome)
+    assert section_in_focus(obs(sections=[S("h", "", 0, 64, "header"), S("u", "", 64, 700, "section")])) == "u"
+    assert section_in_focus(obs(sections=[S("h", "", 0, 64, "header"), S("l", "", 64, 700, "")])) == "l"
     # nested: the child fills the view and wins; a tiny child leaves the parent
     nest = [S("p", "Parent", 0, 800), S("c", "Child", 100, 700)]
     assert section_in_focus(obs(sections=nest)) == "c"

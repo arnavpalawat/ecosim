@@ -22,8 +22,8 @@ Choices where the spec leaves room (all recorded in the handoff)
   checkout page, so the last step's click is what got there).
 * A failed step carries the previous step's mental state (the state did not change), or an empty "explore" state when
   it is the first step; its ``metric_type`` is ``null``.
-* ``section_in_focus`` cannot see container tags (an ``Observation`` has none), so "header, nav and footer" is
-  approximated by "sections without a heading".
+* ``section_in_focus`` ignores sections whose container tag (``Section.tag``) is header, nav or footer, unless
+  nothing else is in view.
 """
 
 from __future__ import annotations
@@ -119,26 +119,28 @@ def _union_len(spans: list[tuple[float, float]]) -> float:
     return total
 
 
+_CHROME_TAGS = ("header", "nav", "footer")
+
+
 def section_in_focus(obs) -> str | None:
     """The one section the shopper is "in": most visible area, innermost when nested, ties by document order.
 
     ``None`` for a static-mode observation (no viewport) or when nothing is in view. Visible area is measured on the
     section's own area: a section nested inside another takes its own area away from the parent, so the innermost
-    section wins where it fills the view and the parent wins where its own content does. Sections without a heading
-    (the header, nav and footer containers, which an observation does not tag) only count when no headed section
-    is in view.
+    section wins where it fills the view and the parent wins where its own content does. Sections whose container
+    tag (``Section.tag``) is header, nav or footer only count when nothing else is in view.
     """
     vp = getattr(obs, "viewport", None)
     if vp is None:
         return None
     lo, hi = vp.scroll_y, vp.scroll_y + vp.height
-    spans: list[tuple[Any, float, float, bool]] = []   # (section, visible_top, visible_bottom, headed), document order
+    spans: list[tuple[Any, float, float, bool]] = []   # (section, visible_top, visible_bottom, counts), document order
     for s in obs.sections:
         if s.y_top is None or s.y_bottom is None:
             continue
         a, b = max(s.y_top, lo), min(s.y_bottom, hi)
         if b > a:
-            spans.append((s, a, b, bool(s.heading)))
+            spans.append((s, a, b, getattr(s, "tag", "") not in _CHROME_TAGS))
     if not spans:
         return None
 
