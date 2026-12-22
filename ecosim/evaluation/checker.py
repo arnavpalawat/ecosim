@@ -513,7 +513,15 @@ def _step_block(sessions: list, seed: int) -> dict:
     flat = [s for g in groups for s in g]
     n = len(flat)
     kap = lambda gs: cohens_kappa([s["crowd_type"] for g in gs for s in g], [s["checker_type"] for g in gs for s in g])
+    by_type: dict = {}   # crowd type -> {"n", "type_match", "exact_match", "checker": {checker type: count}}
+    for s in flat:
+        b = by_type.setdefault(s["crowd_type"], {"n": 0, "type_match": 0, "exact_match": 0, "checker": {}})
+        b["n"] += 1
+        b["type_match"] += bool(s["type_match"])
+        b["exact_match"] += bool(s["exact_match"])
+        b["checker"][s["checker_type"]] = b["checker"].get(s["checker_type"], 0) + 1
     return {
+        "by_crowd_type": dict(sorted(by_type.items())),
         "sessions": len(sessions), "sessions_with_steps": len(groups), "steps": n,
         "type_agreement": {"k": sum(s["type_match"] for s in flat), "n": n, "rate": _rate(groups, "type_match"),
                            "ci95": _boot_ci(groups, lambda gs: _rate(gs, "type_match"), seed=seed)},
@@ -603,6 +611,15 @@ def render_markdown(rep: dict) -> str:
                        f"{_ci(b['exact_agreement']['ci95'])} | {'n/a' if kv is None else f'{kv:.2f}'} | "
                        f"{b['checker_invalid']} | {len(b['replay_mismatches'])} |")
         out.append("")
+        if rep["steps"].get("all", {}).get("by_crowd_type"):
+            out += ["### By the crowd's action type (all versions)", "",
+                    "| Crowd type | Steps | Share | Checker chose the same type | Exact action | Checker's types |",
+                    "|---|---|---|---|---|---|"]
+            tot = rep["steps"]["all"]["steps"] or 1
+            for t, b in rep["steps"]["all"]["by_crowd_type"].items():
+                chose = ", ".join(f"{k} {v}" for k, v in sorted(b["checker"].items(), key=lambda kv: (-kv[1], kv[0])))
+                out.append(f"| {t} | {b['n']} | {_pct(b['n'] / tot)} | {b['type_match']} | {b['exact_match']} | {chose} |")
+            out.append("")
     if rep["outcomes"]:
         out += ["## Outcome agreement (free-running)", "",
                 "| Version | Sessions | End | first_step | add_to_cart | All three |", "|---|---|---|---|---|---|"]

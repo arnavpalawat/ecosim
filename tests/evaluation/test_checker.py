@@ -103,6 +103,11 @@ def test_report_maths_by_version():
     assert b["checker_invalid"] == 1 and b["excluded_crowd_failed_steps"] == 1
     assert b["replay_mismatches"] == [{"session_id": "s2", **s2.mismatch}]
     assert (al["type_agreement"]["k"], al["type_agreement"]["n"]) == (2, 4)
+    assert al["by_crowd_type"]["click_other"] == {"n": 2, "type_match": 1, "exact_match": 1,
+                                                  "checker": {"click_other": 1, "invalid": 1}}
+    assert al["by_crowd_type"]["read"]["checker"] == {"click_other": 1} and list(al["by_crowd_type"]) == sorted(al["by_crowd_type"])
+    assert sum(b["n"] for b in al["by_crowd_type"].values()) == al["steps"]
+    assert "| click_other | 2 | 50.0% | 1 | 1 | click_other 1, invalid 1 |" in C.render_markdown(rep)
     assert rep["outcomes"]["all"]["end"]["k"] == 1 and rep["outcomes"]["all"]["add_to_cart"]["k"] == 1
     assert rep["outcomes"]["all"]["all_three"]["k"] == 0 and rep["outcomes"]["A"]["first_step"]["k"] == 1
     lo, hi = rep["outcomes"]["all"]["end"]["ci95"]
