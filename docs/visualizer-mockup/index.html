@@ -1,7 +1,7 @@
 <title>ecosim Crowd Viewer</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
 /* Layout: a toolbar and summary band on top; swimlanes (one row per simulated shopper) on the left; a sticky detail panel on the right that stacks below on phones. */
 :root {
@@ -200,6 +200,79 @@ svg.flow { display: block; font-family: var(--sans); }
 .pulse.good { stroke: var(--good); stroke-width: 2.5; }
 .st-here { font: 600 9px var(--mono); fill: var(--accent); text-anchor: end; }
 #live { color: var(--ink); }
+.replay { display: grid; gap: 10px; }
+.rp-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.rp-bar .rp-main { border-style: solid; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.rp-gens { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.rp-gen { font: 500 12px var(--sans); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; display: grid; gap: 4px; min-width: 132px; text-align: left; }
+.rp-gen[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.gb { display: block; height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.gb i { display: block; height: 100%; background: var(--good); }
+.rp-gen .gn { font: 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.rp-stage { position: relative; height: min(78vh, 920px); min-height: 460px; overflow: hidden; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); }
+.rp-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+#rp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.rp-hud { position: absolute; left: 12px; top: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; pointer-events: none; display: grid; gap: 5px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); max-width: calc(100% - 24px); }
+.rp-hud .gt { font: 700 24px/1 var(--sans); letter-spacing: -0.01em; }
+.rp-hud .gs { font: 12px var(--mono); color: var(--muted); }
+.rp-hud .cnt { display: flex; flex-wrap: wrap; gap: 4px 14px; font: 600 13px var(--mono); font-variant-numeric: tabular-nums; }
+.c-alive { color: var(--accent); } .c-dead { color: var(--bad); } .c-win { color: var(--good); } .c-cap { color: var(--cap); }
+.rp-result { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; width: min(460px, calc(100% - 32px)); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28); display: grid; gap: 8px; }
+.rp-result h3 { margin: 0; font-size: 18px; text-wrap: balance; }
+.rp-result p { margin: 0; }
+.rp-actions { display: flex; gap: 8px; margin-top: 4px; }
+.rp-table { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 12px; align-items: center; font: 13px var(--mono); font-variant-numeric: tabular-nums; }
+.rp-table .gb { height: 8px; }
+.rp-tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; width: 270px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); display: grid; gap: 3px; }
+.rp-tip .note { margin: 0; display: inline; }
+.rp-say { color: var(--muted); }
+.rp-legend { border-top: 0; padding: 0; }
+
+/* The mock storefront: the client's own site, so it keeps its own fixed light look in both themes. */
+.store { width: 1280px; background: #ffffff; color: #2a211c; font-family: var(--sans); position: relative; }
+.store .sx { position: relative; overflow: hidden; border-bottom: 1px solid #eee4da; background: #ffffff; }
+.store .sx:nth-child(even) { background: #f8f4ef; }
+.store .sx-hero { background: #f2e7dc; }
+.store .sx-in { max-width: 1080px; margin: 0 auto; padding: 44px 40px 0; }
+.store .sx-hero .sx-in { padding-top: 116px; }
+.store .sec-tag { position: absolute; left: 14px; bottom: 8px; font: 600 11px var(--mono); color: #a59482; letter-spacing: 0.06em; }
+.store .se-h { font: 600 34px/1.15 "Fraunces", Georgia, serif; margin: 0 0 14px; color: #2a1a12; }
+.store .sx-hero .se-h { font-size: 56px; max-width: 560px; }
+.store .se-t { font-size: 18px; line-height: 1.4; color: #5b4b42; margin: 0 0 10px; }
+.store .sx-hero .se-t { font-size: 21px; }
+.store .se-btn { display: inline-block; background: #b5562b; color: #ffffff; font-weight: 600; font-size: 17px; padding: 14px 26px; border-radius: 999px; margin: 10px 12px 0 0; }
+.store .se-sel { display: flex; align-items: center; gap: 12px; border: 1.5px solid #d9cabd; border-radius: 10px; padding: 12px 16px; font-size: 16px; background: #ffffff; margin-bottom: 12px; max-width: 380px; }
+.store .se-sel small { color: #8a7a70; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+.store .se-sel i { margin-left: auto; font-style: normal; color: #8a7a70; }
+.store .se-a { display: inline-block; color: #b5562b; font-weight: 600; font-size: 16px; margin-top: 8px; }
+.store .se-r { display: block; font-size: 17px; margin: 0 0 14px; }
+.store .stars { color: #e0a526; letter-spacing: 2px; }
+.store p[data-changed] { display: inline-block; }
+.store [data-changed] { outline: 2px dashed #e08a1e; outline-offset: 6px; border-radius: 4px; position: relative; }
+.store [data-changed]::after { content: "edited in this version"; position: absolute; left: 100%; margin-left: 18px; top: 50%; transform: translateY(-50%); font: 600 11px var(--mono); color: #c46c10; white-space: nowrap; }
+.store .sx-split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 40px; align-items: start; }
+.store .art svg { width: 100%; max-width: 320px; display: block; margin: -50px auto 0; }
+.store .art.sm svg { max-width: 190px; margin: 0; }
+.store .sx-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; margin: 10px 0 14px; }
+.store .card-f { background: #ffffff; border: 1px solid #eadfd4; border-radius: 14px; padding: 20px 22px; display: flex; gap: 14px; align-items: center; }
+.store .card-f .se-t { margin: 0; }
+.store .fi { width: 34px; height: 34px; border-radius: 50%; background: #f2e1d3; box-shadow: inset 0 0 0 9px #e9c9b1; flex: none; }
+.store .sx-product { display: grid; grid-template-columns: 210px 1fr; gap: 36px; align-items: start; }
+.store .sx-price { text-align: center; }
+.store .sx-pricing .se-t { font-size: 19px; }
+.store .sx-pricing p.se-t:nth-of-type(1) { display: block; font: 600 46px/1.1 "Fraunces", Georgia, serif; color: #2a1a12; }
+.store .sx-rev .se-t { font: italic 20px/1.4 "Fraunces", Georgia, serif; color: #3b2c24; }
+.store .sx-faq { display: grid; gap: 10px; max-width: 680px; }
+.store .sx-faq .se-btn { display: flex; justify-content: space-between; background: #ffffff; color: #2a211c; border: 1px solid #e3d6ca; border-radius: 10px; margin: 0; font-weight: 500; }
+.store .sx-faq .se-btn::after { content: "+"; color: #b5562b; }
+.store .sx-footer { background: #2a1a12 !important; }
+.store .sx-footer .sx-in { padding-top: 40px; }
+.store .sx-footer .se-a { color: #f3c9a5; }
+.store .sx-footer .se-t { color: #bba596; font-size: 14px; }
+.store .st-nav { position: absolute; left: 0; right: 0; top: 0; height: 72px; display: flex; align-items: center; gap: 32px; padding: 0 56px; font-size: 16px; color: #3b2c24; border-bottom: 1px solid rgba(42, 26, 18, 0.1); }
+.store .st-logo { font: 700 22px "Fraunces", Georgia, serif; }
+.store .st-nav nav { display: flex; gap: 24px; margin-left: auto; }
+.store .st-cart { background: #2a1a12; color: #ffffff; border-radius: 999px; padding: 8px 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: no-preference) { .step { transition: box-shadow .15s, border-color .15s; } }
 </style>
 
@@ -213,8 +286,8 @@ svg.flow { display: block; font-family: var(--sans); }
   </header>
 
   <div class="toolbar" role="toolbar" aria-label="View controls">
-    <div class="ctl"><span>View</span><div class="seg" id="view"><button id="vw-lanes" data-v="lanes" aria-pressed="true">Lanes</button><button id="vw-page" data-v="page" aria-pressed="false">Page</button></div></div>
-    <div class="ctl"><span>Version</span><div class="seg" id="ver"></div></div>
+    <div class="ctl"><span>View</span><div class="seg" id="view"><button id="vw-lanes" data-v="lanes" aria-pressed="true">Lanes</button><button id="vw-page" data-v="page" aria-pressed="false">Page</button><button id="vw-replay" data-v="replay" aria-pressed="false">Replay</button></div></div>
+    <div class="ctl" id="ctl-ver"><span>Version</span><div class="seg" id="ver"></div></div>
     <div class="ctl" id="ctl-color"><span>Color by</span><div class="seg" id="colorby">
       <button id="cb-stage" data-v="stage" aria-pressed="true">Stage</button><button id="cb-action" data-v="action" aria-pressed="false">Action</button></div></div>
     <div class="ctl" id="ctl-sort"><span>Sort</span><div class="seg" id="sort">
@@ -225,7 +298,7 @@ svg.flow { display: block; font-family: var(--sans); }
 
   <section class="summary" id="summary" aria-label="Crowd summary"></section>
 
-  <div class="main">
+  <div class="main" id="main">
     <section class="card lanes-card" aria-label="Shoppers">
       <div class="pagebar" id="pagebar" hidden>
         <button class="filebtn" id="play">▶ Play</button>
@@ -239,6 +312,28 @@ svg.flow { display: block; font-family: var(--sans); }
     </section>
     <aside class="card detail" id="detail" aria-live="polite"><p class="empty">Select a shopper to see each step: what they saw, what they believed and doubted, and what they did.</p></aside>
   </div>
+
+  <section class="replay" id="replay" aria-label="Crowd replay" hidden>
+    <div class="rp-bar">
+      <button class="filebtn rp-main" id="rp-play">▶ Play</button>
+      <button class="filebtn" id="rp-restart">↺ Restart</button>
+      <div class="ctl"><span>Speed</span><div class="seg" id="rp-speed"><button id="rs-half" data-v="0.5" aria-pressed="false">½×</button><button id="rs-1" data-v="1" aria-pressed="true">1×</button><button id="rs-2" data-v="2" aria-pressed="false">2×</button><button id="rs-4" data-v="4" aria-pressed="false">4×</button></div></div>
+      <div class="ctl"><span>Camera</span><div class="seg" id="rp-cam"><button id="rc-follow" data-v="follow" aria-pressed="true">Follow crowd</button><button id="rc-whole" data-v="whole" aria-pressed="false">Whole page</button></div></div>
+      <div class="rp-gens" id="rp-gens"></div>
+    </div>
+    <div class="rp-stage" id="rp-stage">
+      <div class="rp-world" id="rp-world"><div class="store" id="rp-store"></div></div>
+      <canvas id="rp-canvas"></canvas>
+      <div class="rp-hud" id="rp-hud"></div>
+      <div class="rp-tip" id="rp-tip" hidden></div>
+      <div class="rp-result" id="rp-result" hidden></div>
+    </div>
+    <div class="legend rp-legend">
+      <span><i class="dot" style="background:#3a9be0"></i>exploring</span><span><i class="dot" style="background:#2f6fd0"></i>evaluating</span><span><i class="dot" style="background:#5a4cd6"></i>comparing</span><span><i class="dot" style="background:#8a3cc8"></i>deciding</span><span><i class="dot" style="background:#bf379d"></i>confirming</span>
+      <span style="color:var(--bad)">✕ left the site</span><span style="color:var(--good)">■ reached the cart</span><span>○ gave up (step cap)</span>
+      <span>Each generation is the same crowd on a new page version. Hover a dot to see what that person is thinking.</span>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -304,13 +399,14 @@ function ingest(text, label) {
     `schema ${esc(first.schema_version ?? "?")}`, `${S.byPerson.size} people · ${out.length} sessions`,
   ].filter(Boolean).map((x) => `<span>${x}</span>`).join("");
   buildControls(); render(); routeFromHash();
+  window.ECOSIM_REPLAY?.reset();
 }
 
 function showError(msg) { $("lanes").innerHTML = `<p class="err" style="padding:12px">${esc(msg)}</p>`; }
 
 // ---- Controls ----
 function buildControls() {
-  const opts = [...S.versions.map((v) => [v, `Page ${v}`]), ...(S.versions.length > 1 ? [["paired", "A + B paired"]] : [])];
+  const opts = [...S.versions.map((v) => [v, `Page ${v}`]), ...(S.versions.length > 1 ? [["paired", S.versions.join(" + ")]] : [])];
   $("ver").innerHTML = opts.map(([v, l]) => `<button id="ver-${v}" data-v="${v}" aria-pressed="${v === S.ver}">${l}</button>`).join("");
   const present = OUT_ORDER.filter((o) => S.sessions.some((r) => r.outcome.type === o));
   $("filters").innerHTML = `<span>Show</span>` + present.map((o) =>
@@ -369,24 +465,25 @@ function renderSummary() {
   }
   const maxLeave = Math.max(1, ...[...secs.values()].flatMap((m) => Object.values(m)));
   const leaveOrder = [...secs.entries()].sort((a, b) => Object.values(b[1]).reduce((x, y) => x + y, 0) - Object.values(a[1]).reduce((x, y) => x + y, 0)).slice(0, 6);
-  const lv = vs.slice(0, 2);
+  const lv = vs;
   const leaves = `<div class="leaves" style="grid-template-columns:auto repeat(${lv.length},1fr)"><span class="h">section</span>${lv.map((v) => `<span class="h">page ${esc(v)}</span>`).join("")}` +
     leaveOrder.map(([s, m]) => `<span>${esc(s)}</span>` + lv.map((v) =>
       `<div class="lv"><div class="mini" style="width:${((m[v] ?? 0) / maxLeave) * 80}%"></div><span>${m[v] ?? 0}</span></div>`).join("")).join("") + `</div>`;
 
   let pairCard = "";
-  if (vs.length === 2) {
-    const [a, b] = vs; const ra = st[a], rb = st[b];
-    const ca = (ra.c.add_to_cart + ra.c.checkout) / ra.n, cb = (rb.c.add_to_cart + rb.c.checkout) / rb.n;
-    let exposed = 0, flipped = 0;
-    for (const p of S.byPerson.values()) {
-      if (p[b]?.first_exposure_step != null) exposed++;
-      if (p[a] && p[b] && p[a].outcome.type !== p[b].outcome.type) flipped++;
-    }
-    pairCard = `<div class="card"><h2>Paired comparison</h2>
-      <div class="big">${(cb - ca >= 0 ? "+" : "") + ((cb - ca) * 100).toFixed(1)} pts</div>
-      <p class="note">Add-to-cart rate, ${esc(b)} minus ${esc(a)} (${pct(cb)} vs ${pct(ca)}). Raw difference with no confidence interval; the scorer (3.3) adds those.</p>
-      <p class="note">${exposed} of ${S.byPerson.size} people saw the edit. ${flipped} ended differently on ${esc(b)} than on ${esc(a)}.</p></div>`;
+  if (vs.length >= 2) {
+    const base = vs[0]; const r0 = st[base]; const c0 = (r0.c.add_to_cart + r0.c.checkout) / r0.n;
+    const rowsP = vs.slice(1).map((v) => {
+      const x = st[v]; const c = (x.c.add_to_cart + x.c.checkout) / x.n;
+      let exposed = 0, flipped = 0;
+      for (const p of S.byPerson.values()) {
+        if (p[v]?.first_exposure_step != null) exposed++;
+        if (p[base] && p[v] && p[base].outcome.type !== p[v].outcome.type) flipped++;
+      }
+      return `<div class="vrow"><b>${esc(v)}</b><span class="big" style="font-size:1.1rem">${(c - c0 >= 0 ? "+" : "") + ((c - c0) * 100).toFixed(1)} pts</span><span>${pct(c)} vs ${pct(c0)}</span></div>
+        <p class="note" style="margin:2px 0 6px">${exposed} of ${S.byPerson.size} saw the edit · ${flipped} ended differently than on ${esc(base)}</p>`;
+    }).join("");
+    pairCard = `<div class="card"><h2>Add-to-cart vs page ${esc(base)}</h2>${rowsP}<p class="note">Raw differences with no confidence interval; the scorer (3.3) adds those.</p></div>`;
   }
   const v0 = st[vs[0]];
   $("summary").innerHTML = `
@@ -566,9 +663,13 @@ function routeFromHash() {
 window.addEventListener("hashchange", routeFromHash);
 
 function renderMain() {
-  const page = S.view === "page";
+  const page = S.view === "page", rep = S.view === "replay";
+  $("main").hidden = rep; $("summary").hidden = rep; $("replay").hidden = !rep;
+  $("ctl-ver").hidden = rep; $("filters").hidden = rep;
   $("lanes").hidden = page; $("pageview").hidden = !page; $("pagebar").hidden = !page;
-  $("ctl-color").hidden = page; $("ctl-sort").hidden = page;
+  $("ctl-color").hidden = page || rep; $("ctl-sort").hidden = page || rep;
+  if (rep) { if (ANIM.playing) stopPlay(); window.ECOSIM_REPLAY?.show(); return; }
+  window.ECOSIM_REPLAY?.hide();
   if (page) renderPage(); else { if (ANIM.playing) stopPlay(); renderLanes(); }
   renderLegend();
 }
@@ -585,6 +686,7 @@ function ingestPages(obj) {
   if (!obj?.pages) return false;
   S.pages = obj;
   if (S.sessions.length) render();
+  window.ECOSIM_REPLAY?.reset();
   return true;
 }
 
@@ -848,5 +950,7 @@ fetch("pages.json").then((r) => (r.ok ? r.json() : null)).then((o) => o && inges
 fetch("sessions.jsonl").then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); })
   .then((t) => ingest(t, "sessions.jsonl"))
   .catch(() => { $("src").textContent = "no data loaded"; showError("Couldn't load sessions.jsonl next to this page. Use “Open a .jsonl log…” to pick a log file."); });
+window.ECOSIM = { S, esc, tagOf, OUT, jit };
 })();
 </script>
+<script src="replay.js"></script>
