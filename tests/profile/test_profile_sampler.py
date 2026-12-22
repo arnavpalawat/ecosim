@@ -150,17 +150,29 @@ def test_from_survey_real_shape_mapping():
         "opera-u1", "25-34", "50-75k", "weekly_or_more")
     assert p.big_five == {"openness": 0.5, "conscientiousness": 0.9, "extraversion": 0.3,
                           "agreeableness": 0.7, "neuroticism": 0.9}  # neuroticism = 1 - Emotional Stability
-    assert p.region in P.REGIONS and 0 <= p.price_sensitivity <= 1 and 0 <= p.patience <= 1
+    assert p.region is None  # City has no state suffix: unknown, never imputed
+    # expected value of the sampler formulas, no noise: base(50-75k)=0.54 + 0.15*(0.9-0.5); 0.5 + 0.4*0.4 - 0.3*0.4
+    assert p.price_sensitivity == 0.6 and p.patience == 0.54
     assert (p.goal, p.budget) == ("buy a lamp", 40)
     assert P.survey_coverage(_survey())[0] == "full"
     assert P.Persona.from_dict(p.to_dict()) == p
 
 
-def test_from_survey_deterministic_per_user():
-    a, b = P.from_survey(_survey(), user_id="u1"), P.from_survey(_survey(), user_id="u1")
-    assert a == b
-    others = {P.from_survey(_survey(), user_id=f"u{i}").price_sensitivity for i in range(20)}
-    assert len(others) > 1  # derived fields vary with user_id
+def test_from_survey_no_randomness_and_independent_of_user_id(monkeypatch):
+    import random
+    def boom(*a, **k):
+        raise AssertionError("from_survey must not draw random numbers")
+    for name in ("random", "gauss", "choices", "lognormvariate"):
+        monkeypatch.setattr(random.Random, name, boom)
+    a = P.from_survey(_survey(), user_id="u1")
+    b = P.from_survey(_survey(), user_id="zzz")
+    assert a.to_dict() == {**b.to_dict(), "persona_id": "opera-u1"}
+
+
+def test_sample_unchanged_snapshot():
+    import hashlib
+    h = hashlib.sha256("".join(p.to_json() for p in P.sample(50, 7)).encode()).hexdigest()
+    assert h == "9e94ec9f6cd2c5186e9142cfad0d9c32ee6c448c8619dd191da04593cc9d81d4"
 
 
 def test_from_survey_labels():
@@ -181,11 +193,13 @@ def test_from_survey_unknowns_are_none_and_partial():
     s = _survey(**{"Demographic Information|Yearly household income or stipend": "Prefer not to say",
                    "Shopping Preference|Online shopping frequency": ""})
     p = P.from_survey(s, user_id="u2")
-    assert p.income_band is None and p.shopping_frequency is None
+    assert p.income_band is None and p.shopping_frequency is None and p.region is None
+    assert p.price_sensitivity == 0.5 + 0.15 * 0.4  # unknown income: neutral base 0.5
     assert P.check(p) == []  # unknown is allowed for these fields
     cov, lacking = P.survey_coverage(s)
     assert cov == "partial" and set(lacking) == {"income_band", "shopping_frequency"}
     assert P.check(P.Persona.from_dict({**p.to_dict(), "region": "Mars"})) == ["bad_category"]
+    assert all(None not in (q.age_band, q.income_band, q.region, q.shopping_frequency) for q in P.sample(50, 7))
 
 
 def test_from_survey_state_in_city_sets_region():

@@ -100,10 +100,11 @@ def prior_shares() -> dict[str, dict[str, float]]:
 @dataclass(frozen=True)
 class Persona:
     persona_id: str
-    age_band: str            # one of AGE_BANDS
-    income_band: str         # household income, one of INCOME_BANDS
-    region: str              # US Census region, one of REGIONS
-    shopping_frequency: str  # one of FREQUENCIES (online purchases)
+    # None = unknown (OPeRA personas only; the sampler never produces None)
+    age_band: str | None            # one of AGE_BANDS
+    income_band: str | None         # household income, one of INCOME_BANDS
+    region: str | None              # US Census region, one of REGIONS
+    shopping_frequency: str | None  # one of FREQUENCIES (online purchases)
     price_sensitivity: float  # 0 (price barely matters) .. 1 (price dominates)
     patience: float          # 0 (leaves quickly) .. 1 (will keep reading and comparing)
     big_five: dict[str, float] = field(default_factory=dict)  # TRAITS -> 0..1
@@ -137,7 +138,7 @@ def _bad_category(p: Persona) -> bool:
     # None means "unknown" and is allowed for age, income and frequency (OPeRA surveys can omit them)
     return ((p.age_band is not None and p.age_band not in AGE_BANDS)
             or (p.income_band is not None and p.income_band not in INCOME_BANDS)
-            or p.region not in REGIONS
+            or (p.region is not None and p.region not in REGIONS)
             or (p.shopping_frequency is not None and p.shopping_frequency not in FREQUENCIES))
 
 
@@ -216,15 +217,18 @@ def _parse_goals(goals: Iterable[Any] | None) -> list[tuple[str, float | None, f
     return out or [(DEFAULT_GOAL, None, 1.0)]
 
 
-def _price_and_patience(rng: random.Random, income: str | None, big5: dict[str, float]) -> tuple[float, float]:
+def _price_and_patience(rng: random.Random | None, income: str | None,
+                        big5: dict[str, float]) -> tuple[float, float]:
     """The labelled-assumption formulas, shared by ``sample`` and ``from_survey`` (draw order: ps, then patience).
-    An unknown income uses a neutral base of 0.5."""
+    ``rng=None`` gives the formula's expected value (no noise, no randomness). An unknown income uses a neutral
+    base of 0.5."""
+    noise = (lambda sd: rng.gauss(0, sd)) if rng is not None else (lambda sd: 0.0)
     ps = _clip(PRICE_SENSITIVITY_BASE_BY_INCOME.get(income, 0.5)
                + PRICE_SENSITIVITY_NEUROTICISM_WEIGHT * (big5["neuroticism"] - 0.5)
-               + rng.gauss(0, PRICE_SENSITIVITY_NOISE_SD))
+               + noise(PRICE_SENSITIVITY_NOISE_SD))
     pat = _clip(0.5 + PATIENCE_CONSCIENTIOUSNESS_WEIGHT * (big5["conscientiousness"] - 0.5)
                 + PATIENCE_NEUROTICISM_WEIGHT * (big5["neuroticism"] - 0.5)
-                + rng.gauss(0, PATIENCE_NOISE_SD))
+                + noise(PATIENCE_NOISE_SD))
     return ps, pat
 
 
@@ -302,11 +306,13 @@ FREQUENCY_LABELS = {"more than three times a week": "weekly_or_more", "once to t
 # carefully for best value", would inform price_sensitivity, but the brief fixes that field to the sampler's
 # labelled assumptions, so the survey signal is deliberately not used).
 # PERSONA FIELDS WITH NO SURVEY SOURCE (derived, seeded by user_id; labelled assumptions, not data):
-#   price_sensitivity, patience: the sampler's formulas (income base + Big Five weights + noise).
+#   price_sensitivity, patience: the expected value of the sampler's formulas (income base + Big Five weights, NO
+#   noise), a deterministic function of survey fields only; unknown income uses the neutral base 0.5.
 #   region: the survey has only a free-text City. A trailing ", ST" state is used when present (a minority);
-#   otherwise region is drawn from the ACS region prior, seeded by user_id.
-# UNKNOWN VALUES: age, income and frequency may be None when the survey doesn't give them; ``check`` accepts None
-# for exactly those three fields. A missing Big Five trait is filled with the neutral 0.5 and reported by
+#   otherwise None. RULE: an OPeRA persona holds only what the survey says or values derived from it
+#   deterministically; nothing is drawn at random.
+# UNKNOWN VALUES: age, income, region and frequency may be None when the survey doesn't give them; ``check`` accepts None
+# for exactly those four fields. A missing Big Five trait is filled with the neutral 0.5 and reported by
 # ``survey_coverage``.
 
 _DEMO, _SHOP, _PERS = "Demographic Information", "Shopping Preference", "Personality"
@@ -335,15 +341,15 @@ def _survey_age_band(survey: dict) -> str | None:
     return _age_band(float(lo)) if lo >= 18 else None
 
 
-def _survey_region(survey: dict, uid: Any) -> tuple[str, bool]:
-    """(region, from_survey). A trailing state in City wins; else a prior draw seeded by user_id."""
+def _survey_region(survey: dict) -> str | None:
+    """Region from a trailing ", ST" state in City; otherwise None (unknown, never imputed)."""
     import re
     city = _nested(survey, _DEMO, "City")
     if isinstance(city, str):
         m = re.search(r",\s*([A-Za-z]{2})\s*\.?$", city.strip())
-        if m and m.group(1).upper() in _STATE_REGION:
-            return _STATE_REGION[m.group(1).upper()], True
-    return _weighted(random.Random(f"opera-region:{uid}"), _REGION, REGIONS), False
+        if m:
+            return _STATE_REGION.get(m.group(1).upper())
+    return None
 
 
 def _survey_big5(survey: dict) -> tuple[dict[str, float], list[str]]:
@@ -361,8 +367,7 @@ def survey_coverage(survey: dict | None) -> tuple[str, list[str]]:
     """("full" | "partial" | "none", fields NOT taken from the survey).
 
     none: no survey. full: age, income, frequency and all five traits come from the survey. partial: a survey
-    exists but at least one of those is unknown. Region, price_sensitivity and patience are always derived and
-    are not counted against "full".
+    exists but at least one of those is unknown. Region (often unknown), price_sensitivity and patience are not counted against "full".
     """
     if not survey:
         return "none", ["age_band", "income_band", "shopping_frequency", *TRAITS]
@@ -388,20 +393,19 @@ def from_survey(survey: dict[str, Any], goal: str = DEFAULT_GOAL, budget: float 
                 user_id: Any = None) -> Persona:
     """Map one real OPeRA survey dict (see the key shape above) to a Persona.
 
-    ``user_id`` names the persona ("opera-<id>") and seeds the derived fields (region, price sensitivity,
-    patience), so the same user always gets the same persona. ``goal``/``budget`` are not survey fields.
+    ``user_id`` only names the persona ("opera-<id>"); nothing is random, so the output never depends on it
+    otherwise. ``goal``/``budget`` are not survey fields.
     Raises ValueError for an empty survey (such users have no persona; see ``survey_coverage``). Unknown
-    age/income/frequency become None. Unlike ``sample`` this never resamples for coherence.
+    age/income/region/frequency become None. Unlike ``sample`` this never resamples for coherence.
     """
     if not survey or not isinstance(survey, dict):
         raise ValueError("empty survey: no persona available")
-    rng = random.Random(f"opera:{user_id}")
     age = _survey_age_band(survey)
     income = INCOME_LABELS.get(_label(_nested(survey, _DEMO, "Yearly household income or stipend")))
     freq = FREQUENCY_LABELS.get(_label(_nested(survey, _SHOP, "Online shopping frequency")))
-    region, _ = _survey_region(survey, user_id)
+    region = _survey_region(survey)
     big5, _missing = _survey_big5(survey)
-    ps, pat = _price_and_patience(rng, income, big5)
+    ps, pat = _price_and_patience(None, income, big5)  # expected value: no randomness
     return Persona(persona_id=f"opera-{user_id}" if user_id is not None else "opera-unknown", age_band=age,
                    income_band=income, region=region, shopping_frequency=freq,
                    price_sensitivity=round(ps, 3), patience=round(pat, 3), big_five=big5,
