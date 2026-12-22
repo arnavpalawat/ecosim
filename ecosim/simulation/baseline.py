@@ -53,7 +53,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ecosim.cognition.mental_state import MentalState
-from ecosim.cognition.prompts import HistoryItem
+from ecosim.cognition.prompts import HistoryItem, SeenTracker
 from ecosim.config.action_config import LEAVE, Action, IllegalAction, StaleObservation, validate
 from ecosim.infrastructure.spend import BudgetExceeded, Prices
 from ecosim.profile.profile_sampler import Persona
@@ -190,6 +190,7 @@ class _Fork:
     kind: str                        # "exposed" | "diverged" | "changed_unflagged" | "baseline_error_steps"
     replay: ReplayResult
     history: list
+    seen: SeenTracker | None = None
 
 
 def _ckey(path_or_url: str) -> str:
@@ -213,6 +214,7 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
     page = await browser.open_page(base_url.rstrip("/") + "/" + entry_path.lstrip("/"))
     try:
         infos, history, hashes = [], [], []
+        seen = SeenTracker()   # what the shopper had in view on the matched prefix (not the fork-point page)
         for i, s in enumerate(steps):
             obs = await read(page)
             flagged = _variants.exposed(obs, changed)
@@ -225,12 +227,13 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
                     legal = False
                 kind = "diverged" if not legal else "exposed" if flagged else "changed_unflagged"
                 hashes.append(obs.obs_hash)
-                return _Fork(i, kind, ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes), history)
+                return _Fork(i, kind, ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes), history, seen)
             hashes.append(obs.obs_hash)
             if s.get("error"):
                 # the baseline's own executor error: not replayable, and not a divergence the edit caused
                 return _Fork(i, "baseline_error_steps", ReplayResult(page=page, obs=obs, steps=infos, hashes=hashes),
-                             history)
+                             history, seen)
+            seen.observe(obs)                               # this page matched the baseline: the shopper saw it
             act = Action.from_dict(s["action"])
             if act.type == LEAVE:
                 break                                       # the last step: the shopper leaves, nothing to execute
@@ -244,7 +247,7 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
                 page = None
                 r = await resume(browser, base_url.rstrip("/") + "/" + entry_path.lstrip("/"),
                                  [Action.from_dict(x["action"]) for x in steps[:i]], store=store)
-                return _Fork(i, "diverged", r, history)
+                return _Fork(i, "diverged", r, history, seen)
             infos.append(res.info)
             history.append(_history_item(act, res.info, res))
         # "never exposed" must hold at the end too: the page after the last action must be where the baseline ended
@@ -258,7 +261,7 @@ async def find_fork(browser, base_url: str, store, edit, changed, rec: dict, ent
                 page = None
                 r = await resume(browser, base_url.rstrip("/") + "/" + entry_path.lstrip("/"),
                                  [Action.from_dict(x["action"]) for x in steps[:i]], store=store)
-                return _Fork(i, "diverged", r, history)
+                return _Fork(i, "diverged", r, history, seen)
         await page.close()
         return None
     except BaseException:
@@ -403,7 +406,7 @@ async def compare_edit(store, edit, baseline_path, *, llm, out_path, model: str,
                                             prompt_commit=prompt_commit, allocation=allocation,
                                             variant=rec["variant"], **meta["session"])
                         resume_from = {"replay": fork.replay, "steps": steps, "session_id": rec["session_id"],
-                                       "history": fork.history, "state": state}
+                                       "history": fork.history, "state": state, "seen": fork.seen}
                     except BaseException:
                         await fork.replay.page.close()   # run_session would have closed it; it never started
                         raise

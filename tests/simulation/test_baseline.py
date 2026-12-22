@@ -290,6 +290,8 @@ def test_never_exposed_is_checked_against_the_end_state(base):
     lied["steps"][-1]["navigated"] = False                           # the last action navigated on B but not in A
     f = _find(lied)
     assert f is not None and f.kind == "diverged" and f.step == len(rec["steps"]) - 1 and len(f.history) == f.step
+    # the fork carries what the shopper had in view on the replayed prefix (the first page at least)
+    assert f.seen is not None and f.seen.seen_ids("/index.html")
 
 
 @slow
