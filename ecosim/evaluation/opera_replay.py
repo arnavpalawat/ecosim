@@ -23,7 +23,8 @@ TEACHER FORCING (A3, section 3). Persona from the user's survey (none when the s
 ``step_schema`` with ``can_go_back`` = "the step is not the session's first recorded row" (``index`` > 0; a
 page load or an earlier click may have given the browser a history, and OPeRA rows that are not our actions, such as
 page loads and tab switches, are not in ``history``), greedy decoding, max_tokens 700. History lines show a
-scroll as ``scroll_to section "<direction> <pixels>px"`` (the recorded detail); everything else as the mapping doc says.
+scroll as ``scroll_to page "<direction> <pixels>px"`` (the recorded detail), an unnamed click as ``click unnamed <kind of
+element>``, a search without a recorded term with no ``= ""``; everything else as the mapping doc says.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ from ecosim.infrastructure.llm_client import LLMOutputError
 from ecosim.infrastructure.spend import BudgetExceeded, Prices
 from ecosim.profile import opera_adapter as _adapter
 from ecosim.profile import opera_loader as _loader
-from ecosim.profile.opera_actions import history_items, map_rows, mapped_steps, predicted_type
+from ecosim.profile.opera_actions import history_items, map_rows, mapped_steps, predicted_type, unnamed_phrase
 from ecosim.profile.profile_sampler import from_survey
 
 LABEL = "OPeRA, 54 Amazon shoppers, research data; step-level prediction under true history"
@@ -198,13 +199,17 @@ def _persona(survey, user_id):
 
 
 def _prompt_history(items) -> list[PromptItem]:
+    """History lines: a scroll reads ``scroll_to page "down 300px"``; a click with no recorded name says what kind of
+    element it was (``click unnamed product option``); a search with no recorded term shows none (no ``= ""``)."""
     out = []
     for h in items:
-        name = h.name or None
+        name, role = h.name or None, h.role or None
         if h.kind == "scroll":
             d = h.detail or {}
             name = f"{d.get('direction', 'down')} {d.get('pixels', 0)}px"
-        out.append(PromptItem(action=h.action, target_role=h.role or None, target_name=name))
+        elif h.action.type == "click" and not name:
+            role = unnamed_phrase(h.kind)
+        out.append(PromptItem(action=h.action, target_role=role, target_name=name))
     return out
 
 

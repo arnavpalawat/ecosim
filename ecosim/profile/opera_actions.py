@@ -8,6 +8,8 @@ are typed by fixed rules, applied identically to every model and baseline:
     truth_type(row, vocab="test1")      -> metric type | None     row-level typing of one recorded step
     exclusion_reason(row)               -> str | None             why a row has no type (None if it has one)
     is_purchase_intent(element)         -> bool                   the prediction-side rule (role + name only)
+    is_search_control(element)          -> bool                   the search box / search button rule (role + name only)
+    click_type(element)                 -> metric type            ONE rule for a click on a listed element: purchase, search or click_other
     predicted_type(action, obs, vocab)  -> metric type            the model's action, typed
     map_rows(rows, outcome)             -> (steps, exclusions)    pure; collapses search runs, appends the leave step
     mapped_steps(session_id)            -> [MappedStep]           map_rows over the loader's rows
@@ -42,7 +44,8 @@ from ecosim.profile import opera_adapter as _adapter
 from ecosim.profile import opera_loader as _loader
 
 __all__ = [
-    "VOCABS", "truth_type", "exclusion_reason", "is_purchase_intent", "predicted_type", "map_rows", "mapped_steps",
+    "VOCABS", "truth_type", "exclusion_reason", "is_purchase_intent", "is_search_control", "click_type",
+    "unnamed_phrase", "predicted_type", "map_rows", "mapped_steps",
     "history_items", "MappedStep", "HistoryItem", "Exclusion", "merge_rare", "MIN_TRUE_STEPS",
 ]
 
@@ -137,18 +140,45 @@ def is_purchase_intent(element: Any) -> bool:
     return role == "button" and bool(_AMAZON_SUBMIT.match(name))
 
 
+# The search box and its button. Truth types OPeRA's ``search`` clicks (the box, the Go button) as ``search`` (a search
+# is one step, A4), so a predicted click on the same element must be typed the same way. Measured on the 10 tuning
+# users (counts only): all 168 recorded search clicks that resolve to an element are a "Search ..." textbox or the "Go"
+# button, and no other recorded click type resolves to either. Not symmetric: a lone box-focus click that the mapping
+# keeps as click_other (5 of 777 click and typing steps) is typed search here.
+_SEARCH_FIELD = re.compile(r"\bsearch\b", re.I)
+_SEARCH_BUTTON = re.compile(r"^(go|search)$", re.I)
+
+
+def is_search_control(element: Any) -> bool:
+    """True for a text box whose name says search, or a button named exactly ``Go`` or ``Search``. Role and name only."""
+    role = getattr(element, "role", None)
+    name = _WS.sub(" ", getattr(element, "name", "") or "").strip()
+    if role in ("textbox", "searchbox", "combobox"):
+        return bool(_SEARCH_FIELD.search(name))
+    return role == "button" and bool(_SEARCH_BUTTON.match(name))
+
+
+def click_type(element: Any) -> str:
+    """The metric type of a click on one listed element, the single rule both the model's clicks and the check of
+    the truth mapping use: ``click_purchase`` (``is_purchase_intent``), else ``search`` (``is_search_control``), else
+    ``click_other``."""
+    if is_purchase_intent(element):
+        return CLICK_PURCHASE
+    return SEARCH if is_search_control(element) else CLICK_OTHER
+
+
 def predicted_type(action: Action, obs: Any, vocab: str = "test1") -> str:
-    """The metric type of a model's action. A click is click_purchase or click_other by ``is_purchase_intent`` of its
-    target in ``obs``. ``test1`` types select_option and set_quantity as click_other. ``read`` has no recorded
-    counterpart and stays ``read``. Raises ValueError for a click whose target is not in ``obs`` (the caller treats
-    that as invalid output, never as excluded)."""
+    """The metric type of a model's action. A click is typed by ``click_type`` of its target in ``obs``
+    (click_purchase, search or click_other). ``test1`` types select_option and set_quantity as click_other. ``read``
+    has no recorded counterpart and stays ``read``. Raises ValueError for a click whose target is not in ``obs`` (the
+    caller treats that as invalid output, never as excluded)."""
     if vocab not in VOCABS:
         raise ValueError(f"unknown vocab {vocab!r}")
     if action.type == CLICK:
         el = next((e for e in obs.elements if e.id == action.target), None)
         if el is None:
             raise ValueError(f"click target {action.target!r} is not in the observation")
-        return CLICK_PURCHASE if is_purchase_intent(el) else CLICK_OTHER
+        return click_type(el)
     if action.type in (SELECT_OPTION, SET_QUANTITY):
         return CLICK_OTHER if vocab == "test1" else action.type
     if action.type in (SEARCH, SCROLL_TO, BACK, READ, LEAVE):
@@ -285,6 +315,19 @@ class HistoryItem:
 _PLACEHOLDER_ROLE = {"purchase": "button", "quantity": "button", "review": "button", "product_option": "button"}
 
 
+# What kind of control an unnamed click was, by OPeRA's click type, for the prompt's history line
+_KIND_PHRASE = {"review": "review or rating control", "product_option": "product option", "quantity": "quantity control",
+                "product_link": "product link", "nav_bar": "navigation bar item", "page_related": "page control",
+                "cart_side_bar": "cart sidebar item", "cart_page_select": "cart item selector",
+                "filter": "filter control", "purchase": "purchase button", "other": "page element",
+                "search": "search control", "suggested_term": "search suggestion"}
+
+
+def unnamed_phrase(kind: str) -> str:
+    """"unnamed <what it is>" for a recorded click with no element name (``kind`` as ``HistoryItem.kind``)."""
+    return "unnamed " + _KIND_PHRASE.get(kind.split(":", 1)[-1], "page element")
+
+
 def _scroll_detail(row: dict) -> dict:
     d = row.get("scroll_detail")
     if isinstance(d, str):
@@ -304,7 +347,7 @@ def _history_item(session_rows: Sequence[dict], i: int, seg_consumed: tuple[int,
     if k is None:
         return None
     if k == "scroll":
-        return HistoryItem(i, Action(SCROLL_TO), "section", "", False, k, _scroll_detail(r))
+        return HistoryItem(i, Action(SCROLL_TO), "page", "", False, k, _scroll_detail(r))
     if k == "navigation:back":
         return HistoryItem(i, Action(BACK), "", "", False, k)
     ids, role, name, ok = None, "link", "", False
@@ -324,8 +367,9 @@ def _history_item(session_rows: Sequence[dict], i: int, seg_consumed: tuple[int,
         for j in (i, *seg_consumed):
             if _row_kind(session_rows[j]) == "input":
                 text = (session_rows[j].get("input_text") or "").strip()
-        return HistoryItem(i, Action(SEARCH, target=ids, text=text[:100]), "textbox", name if ok else "", ok, "input",
-                           {"text_known": bool(text)})
+        # an unknown term (a clicked suggestion, or a submit without typing) has no text: the prompt then shows no ``= ""``
+        return HistoryItem(i, Action(SEARCH, target=ids, text=text[:100] or None), "textbox", name if ok else "", ok,
+                           "input", {"text_known": bool(text)})
     if not ok:
         role = _PLACEHOLDER_ROLE.get(k.split(":", 1)[1], "link")
     return HistoryItem(i, Action(CLICK, target=ids), role, name, ok, k)

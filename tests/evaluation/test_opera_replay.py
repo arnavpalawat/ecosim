@@ -229,10 +229,27 @@ def test_replay_prompt_has_true_history_persona_and_no_state(opera, monkeypatch)
     R.replay_step(entries["s1:2"], llm=Spy(), model="m", variant="no_persona", prompt_commit="abc1234")
     full, nop = seen
     assert "Persona:" in full[2]["content"] and "Persona:" not in nop[2]["content"]
-    assert 'scroll_to section "down 300px"' in full[2]["content"] and 'click link "Alpha"' in full[2]["content"]
+    assert 'scroll_to page "down 300px"' in full[2]["content"] and 'click link "Alpha"' in full[2]["content"]
     assert "Previous state: (none)" in full[2]["content"]
     R.replay_step(entries["s4:0"], llm=Spy(), model="m", variant="full", prompt_commit="abc1234")
     assert "Persona: not available." in seen[-1][2]["content"]  # empty survey
+
+
+def test_history_lines_read_like_what_happened():
+    from ecosim.cognition.prompts import render_history
+    from ecosim.config.action_config import Action
+    from ecosim.profile.opera_actions import HistoryItem
+    items = [HistoryItem(0, Action("scroll_to"), "page", "", False, "scroll", {"direction": "down", "pixels": 300}),
+             HistoryItem(1, Action("click"), "button", "", False, "click:product_option"),
+             HistoryItem(2, Action("click"), "link", "", True, "click:review"),
+             HistoryItem(3, Action("click"), "link", "Alpha", True, "click:product_link"),
+             HistoryItem(4, Action("search", text=None), "textbox", "Search Amazon", True, "input"),
+             HistoryItem(5, Action("search", text="lamp"), "textbox", "Search Amazon", True, "input"),
+             HistoryItem(6, Action("back"), "", "", False, "navigation:back")]
+    lines = [render_history([p]).splitlines()[1].split(". ", 1)[1] for p in R._prompt_history(items)]  # one line each
+    assert lines == ['scroll_to page "down 300px"', "click unnamed product option",
+                     "click unnamed review or rating control", 'click link "Alpha"',
+                     'search textbox "Search Amazon"', 'search textbox "Search Amazon" = "lamp"', "back"]
 
 
 def test_run_replay_refuses_without_commit_or_low_concurrency(opera, monkeypatch, tmp_path):
