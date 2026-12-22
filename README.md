@@ -13,23 +13,65 @@ The purpose is a stand-in for human traffic when evaluating edits to a store pag
 model has been trained, and the shoppers are off-the-shelf Qwen models. **Nothing here has been checked against real
 customers, and no pre-registered test has run yet.**
 
+## What has been built, exactly (2026-12-22, evening)
+
+**Is there a trained model? No.** Nothing has been trained or fine-tuned. Every model in use is an off-the-shelf,
+open-weight Qwen model, served unchanged. The only training work is a data builder (`ecosim/train/data.py`) that
+turns OPeRA sessions into training examples. It has never been fed to a GPU.
+
+**What it is: a pipeline of prompts around a real browser.** One shopper step is one model call:
+
+1. A headless browser renders the store page. The reader turns it into text with layout notes.
+2. A prompt is assembled in a fixed order: system text, the page, the persona, the last 6 actions, what the shopper
+   has already looked at, and its previous mental state.
+3. The model replies once, under a JSON schema, with an updated mental state (beliefs, doubts, intention) and one
+   action out of eight types.
+4. The executor performs the action in the browser. The loop repeats until the shopper buys, leaves or hits the
+   step cap (20).
+
+There is no planner, no look-ahead and no second call per step. A crowd is many such sessions run in parallel, with
+the same personas on page A and page B, and a scorer that compares the endings.
+
+**The models.**
+
+| Role | Model | How it is served | State |
+|---|---|---|---|
+| Shopper | `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8` (non-thinking) | vLLM on Modal, one H100 | Used in every live run so far |
+| Second Test 1 model, and the planned training target | `Qwen/Qwen3-8B-FP8`, thinking switched off | vLLM on Modal, one H100 | Served for two smoke tests only |
+| Checker (re-does a sample of the crowd's steps) | `Qwen/Qwen4-35B-A3B-FP8`, thinking switched off | vLLM on Modal, one H100 | Deployed once for a 75-step smoke test |
+
+All three are Apache-2.0 Qwen weights with FP8 quantisation, self-hosted. No hosted API model is used.
+
+**Does it work yet? Not as a shopper.** The machinery runs end to end and produces valid output, but on the mock
+store half or more of the simulated shoppers scroll around the same page until the step cap instead of buying or
+leaving (see "What has been measured"). No A-against-B comparison has been run on a model.
+
+**Asked for next (owner, 2026-12-22), not started:** train the shopper on OPeRA, then test it on the mock store.
+This is Phase 6 of the plan, pulled forward. It needs a GPU budget for training (gate G4, still open). A model
+trained on OPeRA is research-only and cannot ship.
+
 ## Status (2026-12-22)
 
 | Area | State |
 |---|---|
 | Browser harness, page reader, action executor, session fork | Built and tested |
-| Shopper step (mental state, prompt, schema, memory of what was looked at), session loop, session logger | Built and tested; one 10-shopper smoke run on a model (below) |
+| Shopper step (mental state, prompt, schema, memory of what was looked at), session loop, session logger | Built and tested; run on a model four times (a 10-shopper smoke and three 20-shopper development runs, below). **The shoppers still loop on scrolling** |
 | Crowd runner (paired seeds), baseline reuse by forking, scorer, stopping rules | Built and tested; not run on a model |
 | Mock store "Tamsin Hollow", 7-edit suite (defects and neutral rewrites, `docs/edits.md`), edit guard | Built and tested; edits not yet run on a model |
+| One-command compare (`ecosim_compare.py`, `docs/compare.md`): a store and page edits in, a verdict per edit out | Built and tested with a scripted model; **never run on a real model** |
 | Test 2 runner (`ecosim_test2.py`, `docs/test2.md`) | Built and tested; **not run** |
-| OPeRA loader, action mapping, page conversion, replay harness, baselines (Test 1, `docs/test1.md`) | Built and tested; measured on the data (counts only); **not run on a model** |
-| Checker tier (a stronger model re-does a sample, `ecosim/evaluation/checker.py`, `docs/checker.md`) | Built and tested; its server has never been deployed, so it has never run |
-| Self-hosted inference (Modal, vLLM, `docs/serving.md`) | Deployed for the two smoke tests, then stopped; cost measured |
-| Training data builder (`ecosim/train/data.py`, `docs/training.md`) | Built, in case Phase 6 is needed; no model has been trained |
+| OPeRA loader, action mapping, page conversion, replay harness, baselines (Test 1, `docs/test1.md`) | Built and tested; run on the 10 tuning users for prompt development (below). **The test run on the 44 test users has not happened** |
+| Prompt development and freeze (`docs/prompt-dev.md`, `tools/freeze_prompt.py`, `docs/frozen_prompt.json`) | Done: the prompt and settings are frozen for Test 1 (amendment A7) |
+| Checker tier (a stronger model re-does a sample, `ecosim/evaluation/checker.py`, `docs/checker.md`) | Built and tested; deployed once for a 75-step smoke test, then stopped |
+| Rung-0 go/no-go report generator (`ecosim_report.py`, `docs/report.md`) | Built and tested; nothing to report on yet |
+| Self-hosted inference (Modal, vLLM, `docs/serving.md`) | Deployed for smoke tests and development runs, then stopped; cost measured |
+| Training data builder (`ecosim/train/data.py`, `docs/training.md`) | Built; **no model has been trained** |
 | Validation against real people (Phase 7) | Design draft only (`docs/phase7.md`); nothing built, run or bought |
 
-**No pre-registered test has run** (Test 1 on OPeRA, Test 2 on the mock store). Model spend so far is $0.73 of the
-$20 budget, all on smoke tests. There are no results on whether the simulated crowd behaves sensibly.
+**No pre-registered test has run** (Test 1 on OPeRA, Test 2 on the mock store). Model spend so far is about $2.79
+of the $20 budget: $1.87 of the $2.50 reserve (smoke tests and shopper development runs) and $0.92 of the $1.00 set
+aside for prompt development. The only evidence on whether the simulated crowd behaves sensibly is the development
+runs below, and they say it does not yet.
 
 What has been measured:
 
@@ -42,7 +84,19 @@ What has been measured:
   checkout. A rerun with the same seeds at temperature 0 gave different paths. Two causes of the loop were found and
   fixed: the page text did not show section ids, so the model could not name a scroll target, and scrolling was not
   a legal action in static mode. The shopper was also given a memory of what it has already looked at.
-  **The re-check with a real model has not run yet**, so there is no evidence that the loop is gone.
+- **Three development runs after those fixes** (`results/dev/shopper-memory.md`): 20 shoppers each, same personas,
+  pass criteria fixed in advance. **No run passed.** Sessions ending at the step cap: 95%, 50%, 80% (target under
+  20%). Scrolling was 68% to 74% of all actions (target under 60%). A prompt change before run 2 halved the
+  step-cap share and produced the first shoppers who left (8 of 20); 2 of 20 reached checkout. A guard against
+  repeat scrolls in run 3 did not help and was reverted. The loop is not fixed, and nothing is working on it now.
+- **Checker smoke test** (`results/3.5-checker-smoke.md`): the checker model re-did 75 steps from 5 development
+  sessions, with 0 invalid replies and 0 replay mismatches. It agreed with the shopper on action type in 41 of 75
+  steps. Those sessions were mostly looping, so the agreement figure shows the pipeline runs and nothing more.
+- **Prompt development on OPeRA** (amendment A7; *OPeRA tuning users, 10 of 54, research data; not a Test 1
+  result*). On 339 tuning steps, the shopper model with the frozen prompt scored 21.6% macro recall over five action
+  classes, among the simple baselines' 20.0% to 24.1%. That is chance level. By class: scrolls 75.2%, other clicks
+  26.1%, purchase clicks 6.6%, leaving 0%, going back 0%. One alternative prompt was tried and was 2.8 points
+  worse; three others were never run because the $1.00 allocation ran out.
 
 ## What this can and can't show yet
 
@@ -123,14 +177,14 @@ scorer ---------> pre-registered tests, funnel, drop-off points
 | `ecosim/profile/` | Persona sampler; OPeRA loader, action mapping and page adapter |
 | `ecosim/infrastructure/` | OpenAI-compatible client, spend meter |
 | `ecosim/simulation/` | Session logger, crowd runner, baseline reuse |
-| `ecosim/evaluation/` | Scorer, statistics, stopping rules, OPeRA replay and baselines, the Test 2 runner (`test2.py`), the checker (`checker.py`) |
+| `ecosim/evaluation/` | Scorer, statistics, stopping rules, OPeRA replay and baselines, prompt development (`prompt_dev.py`), the Test 2 runner (`test2.py`), the checker (`checker.py`), the one-command compare (`compare.py`), the rung-0 report (`report.py`) |
 | `ecosim/train/` | Training-data builder for Phase 6 (research only; nothing trained) |
 | `ecosim/visualization/` | Read-only viewer for session logs |
 | `ecosim/planning/` | Placeholder, nothing assigned |
-| `ecosim_simulate.py`, `ecosim_replay.py`, `ecosim_test2.py` | Command-line entry points (mock-store sessions; OPeRA Test 1; Test 2 on the mock store) |
+| `ecosim_simulate.py`, `ecosim_replay.py`, `ecosim_test2.py`, `ecosim_compare.py`, `ecosim_report.py` | Command-line entry points (mock-store sessions; OPeRA Test 1; Test 2 on the mock store; compare a page with edits of it; the rung-0 report) |
 | `stores/tamsin-hollow/` | The fictional mock store, its facts file and its edits |
 | `scripts/modal_vllm.py` | Self-hosted Qwen behind vLLM on Modal (either Test 1 model, by configuration; `docs/serving.md`) |
-| `scripts/modal_vllm_checker.py` | The checker model's server (never deployed) |
+| `scripts/modal_vllm_checker.py` | The checker model's server (deployed once, for the smoke test) |
 | `scripts/verify_thinking_off.py` | Checks that a live server runs a hybrid Qwen model with thinking off (A5) |
 | `tools/` | `ctx.py` (shared agent context), `freeze_prompt.py` (freeze and verify the prompt and decoding settings), OPeRA report tool |
 | `tests/` | pytest suite, mirroring `ecosim/` |
@@ -182,15 +236,24 @@ cost. Cost measured so far (`results/2.1-smoke.md`, warm server, one H100): $0.0
 48 calls in flight, and $0.00186 with one. Keep at least 16 in flight. A cold start costs about $0.16.
 
 The two pre-registered tests have their own entry points and runbooks: `python ecosim_replay.py {sample,run,score}`
-(`docs/test1.md`) and `python ecosim_test2.py {plan,run}` (`docs/test2.md`). Neither has been run on a model, and
-neither should be without the owner's go-ahead: both spend from the $20 budget.
+(`docs/test1.md`) and `python ecosim_test2.py {plan,run}` (`docs/test2.md`). Test 1's harness has run on the tuning
+users only; neither test has had its pre-registered run, and neither should without the owner's go-ahead: both
+spend from the $20 budget.
+
+To compare a page with an edited version of it in one command, outside the pre-registered tests, use
+`python ecosim_compare.py --store stores/tamsin-hollow --edit <file> --out <dir> --max-usd <cap>`
+(`docs/compare.md`). It has never been run on a real model.
 
 ## Pre-registration and results
 
 `docs/PREREGISTRATION.md` fixes, before any model run, the questions, metrics, baselines, splits, sample sizes,
 tests and decision rules for Test 1 (OPeRA) and Test 2 (mock store), plus the budget. It was fixed first so that no
-metric or threshold can be chosen after seeing a result. Later changes are dated amendments (A1 to A6), each committed
+metric or threshold can be chosen after seeing a result. Later changes are dated amendments (A1 to A7), each committed
 before the run it affects. Reports go in `results/`, each with the commit it ran under.
+
+A7 (2026-12-22) records prompt development on the tuning users, the serving settings for both Test 1 models, and
+the prompt freeze. It states before the test that the frozen prompt is at chance on the tuning users, and that the
+free-running shoppers still loop.
 
 A6 (approved 2026-12-22) fixes rules that the reviews found ambiguous or unworkable. Test 2's mechanical check is
 scored on the add-to-cart rate, the noise checks need a minimum number of pairs (270 of 300, and 45 of 50), and a
