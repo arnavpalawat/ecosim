@@ -20,7 +20,11 @@ ISO_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
 def _base_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in ("CTX_DIR", "CTX_AGENT")}
+    # Drop every inherited GIT_* variable: under `git rebase -x pytest` or a git hook, git exports GIT_DIR /
+    # GIT_WORK_TREE / GIT_INDEX_FILE etc., and the tmp-repo git commands below would then hit the REAL repo
+    # (this once set core.bare=true and created a stray branch there).
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CTX_DIR", "CTX_AGENT") and not k.startswith("GIT_")}
     env.update(
         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
@@ -749,3 +753,27 @@ def test_hook_survives_ascii_only_stdout(env):
 
 def test_option_abbreviations_rejected(env):
     assert env.run("brief", "--hoo").returncode == 2
+
+
+def test_inherited_git_env_cannot_reach_the_real_repo(tmp_path, monkeypatch):
+    """Regression: GIT_DIR/GIT_WORK_TREE exported by a git hook or `rebase -x` must not redirect the
+    tmp-repo git commands or ctx onto another repository."""
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    git(decoy, "init", "-q")
+    cfg_before = (decoy / ".git" / "config").read_text()
+    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(decoy))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(decoy / ".git" / "index"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "f.txt").write_text("x")
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-q", "-m", "init")
+    p = run_ctx(["claim", "--as", "a1", "f.txt"], repo)
+    assert p.returncode == 0, p.stderr
+    assert (repo / ".context" / "claims.json").exists()
+    assert not (decoy / ".context").exists()
+    assert (decoy / ".git" / "config").read_text() == cfg_before
+    assert git(decoy, "branch", "--list") == ""  # no commits/branches were created in the decoy
