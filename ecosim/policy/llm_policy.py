@@ -37,7 +37,7 @@ from ecosim.world.page_reader import read
 from ecosim.world.store import Store
 from ecosim.world.transitions import can_go_back, execute
 
-__all__ = ["SessionConfig", "run_session", "stable_hash"]
+__all__ = ["SessionConfig", "run_session", "guard_schema", "stable_hash"]
 
 # Failures of one step that are retried once with a fresh read of the page.
 _RETRYABLE = (StepOutputError, LLMOutputError, LLMDeadlineError, IllegalAction, StaleObservation)
@@ -75,6 +75,39 @@ def _usage_dict(u) -> dict:
 
 def _add_usage(a: dict, u) -> dict:
     return {k: a[k] + v for k, v in _usage_dict(u).items()}
+
+
+def guard_schema(schema: dict, obs, seen, history) -> dict:
+    """Loop guard on the step schema (dev run 2, results/dev/shopper-memory.md). Returns a narrowed copy.
+
+    A "view-only run" is the unbroken tail of ``history`` made of ``scroll_to`` and ``read`` steps that did not
+    navigate. The guard removes, from what the model may choose:
+    - ``scroll_to`` to a section with nothing to act on that the shopper has already looked at (``seen``);
+    - ``scroll_to`` to any section already scrolled to in the current view-only run;
+    - ``read`` straight after ``read``.
+    Everything else (click, select, quantity, search, back, leave) is untouched, and so is every first look.
+    """
+    run = []
+    for h in reversed(list(history or [])):
+        if h.navigated or h.action.type not in ("scroll_to", "read"):
+            break
+        run.append(h.action)
+    blocked = {a.target for a in run if a.type == "scroll_to"}
+    looked = seen.seen_ids(obs.url) if seen is not None else frozenset()
+    blocked |= {s.id for s in obs.sections if s.id in looked and not s.element_ids}
+    just_read = bool(run) and run[0].type == "read"
+    branches = []
+    for b in schema["properties"]["action"]["oneOf"]:
+        kind = b["properties"]["type"]["const"]
+        if kind == "read" and just_read:
+            continue
+        if kind == "scroll_to":
+            left = [t for t in b["properties"]["target"]["enum"] if t not in blocked]
+            if not left:
+                continue
+            b = {**b, "properties": {**b["properties"], "target": {"type": "string", "enum": left}}}
+        branches.append(b)
+    return {**schema, "properties": {**schema["properties"], "action": {"oneOf": branches}}}
 
 
 async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: str, meter=None, resume_from=None,
@@ -123,7 +156,7 @@ async def run_session(browser, llm, persona, cfg: SessionConfig, *, base_url: st
                 back = await can_go_back(page)
                 seen.observe(obs)  # idempotent: a retry's fresh read adds nothing new
                 messages = build_messages(obs, persona, history, state, variant=cfg.variant, seen=seen)
-                schema = step_schema(obs, can_go_back=back)
+                schema = guard_schema(step_schema(obs, can_go_back=back), obs, seen, history)
                 t0 = time.monotonic()
                 try:
                     http_calls += 1
