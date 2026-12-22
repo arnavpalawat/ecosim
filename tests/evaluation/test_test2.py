@@ -469,6 +469,29 @@ def test_the_baseline_meta_stores_the_goals_hash_and_seed_and_a_changed_goals_fi
     assert be.calls == []
 
 
+def test_the_live_backend_stamps_the_baseline_through_extra_meta_and_refuses_a_changed_stamp(tmp_path, monkeypatch):
+    """The real backend down to ``baseline.record_baseline`` (crowd runner stubbed: no browser, no model)."""
+    from ecosim.profile.profile_sampler import sample
+    from ecosim.simulation import baseline, orchestrator
+    from ecosim.world.store import load_store
+
+    async def no_crowd(*a, **k):
+        return SimpleNamespace(stopped=None, failed=[], completed=[], skipped=[], usd=0.0, calls=0,
+                               mean_in_flight=0.0, wall_seconds=0.0)
+    monkeypatch.setattr(orchestrator, "run_crowd", no_crowd)
+    monkeypatch.setattr(orchestrator, "check_run_args", lambda *a, **k: None)
+    be = test2.LiveBackend(load_store(test2.STORE_SLUG), None, model="fake-model", prompt_commit="abc1234")
+    ps, path = sample(3, test2.PERSONA_SEED, test2.load_goals()), tmp_path / "baseline.jsonl"
+    stamp = {"goals_sha256": test2.goals_sha256(), "persona_seed": test2.PERSONA_SEED}
+    assert asyncio.run(be.record_baseline(ps, path, "c", stamp=stamp))["failed"] == 0
+    meta = json.loads(baseline.meta_path(path).read_text())
+    assert meta["goals_sha256"] == stamp["goals_sha256"] and meta["persona_seed"] == test2.PERSONA_SEED
+    assert meta["persona_ids"] == [p.persona_id for p in ps] and meta["seed"] == test2.SESSION_SEED
+    asyncio.run(be.record_baseline(ps, path, "c", stamp=stamp))                          # same stamp: resumes
+    with pytest.raises(baseline.BaselineMismatch, match="goals_sha256"):
+        asyncio.run(be.record_baseline(ps, path, "c", stamp={**stamp, "goals_sha256": "sha256:changed"}))
+
+
 def test_a_baseline_without_the_goals_stamp_is_refused(tmp_path):
     run(cfg(tmp_path), Fake(), only=["baseline"])
     mp = outdir(tmp_path) / "baseline.jsonl.meta.json"

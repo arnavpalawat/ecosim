@@ -165,7 +165,7 @@ One baseline crowd on the unedited page is the A side of every edit (pre-registr
 the part of each session after the shopper first sees the change is run again.
 
 ```python
-await record_baseline(store, personas, *, llm, crowd_id, out_path, model, prompt_commit, seed=0, ...)  # CrowdResult
+await record_baseline(store, personas, *, llm, crowd_id, out_path, model, prompt_commit, seed=0, extra_meta=None, ...)  # CrowdResult
 await compare_edit(store, edit, baseline_path, *, llm, out_path, model, prompt_commit, n_pairs=None, ...)  # CompareSummary
 ```
 
@@ -173,6 +173,9 @@ await compare_edit(store, edit, baseline_path, *, llm, out_path, model, prompt_c
 of the store, the entry page's `page_hash`, model, prompt commit, seed, variant, and the session settings (entry path,
 `max_steps`, `max_tokens`, `temperature`). `compare_edit` takes the model and prompt commit it is being run with and
 raises `BaselineMismatch` on any difference. It never reuses a baseline silently.
+`record_baseline(extra_meta={...})` writes the caller's own fields into the same file (Test 2 stores the goals file's
+hash and the persona seed). A key `record_baseline` writes itself is refused (`ValueError`), and resuming a recording
+with a changed, added or dropped extra field raises `BaselineMismatch`. `compare_edit` does not read them.
 
 **Finding first exposure.** Each baseline session's actions are replayed on version B in the browser (no model; about
 0.45 s per step; sessions run concurrently, `concurrency=32`). Before each action the page is read; the replay stops at the

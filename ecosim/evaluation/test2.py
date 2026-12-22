@@ -332,18 +332,11 @@ class LiveBackend:
         return out
 
     async def record_baseline(self, personas, out_path, crowd_id: str, stamp: Optional[dict] = None) -> dict:
-        """``stamp`` (goals hash, persona seed) goes into the baseline's identity file BEFORE the first session runs.
-        TODO(baseline.py): once that file is released, pass it as ``record_baseline(extra_meta=...)`` and drop the
-        meta write here; the shape written below is the one ``baseline.record_baseline`` writes."""
+        """``stamp`` (goals hash, persona seed) goes into the baseline's identity file before the first session runs,
+        and a resume under a different stamp is refused (``baseline.record_baseline(extra_meta=...)``)."""
         from ecosim.simulation import baseline
-        mp = baseline.meta_path(out_path)
-        if stamp and not mp.exists() and not (Path(out_path).exists() and Path(out_path).stat().st_size):
-            ident = baseline.identity(self.store, model=self.model, prompt_commit=self.prompt_commit, seed=SESSION_SEED)
-            mp.parent.mkdir(parents=True, exist_ok=True)
-            mp.write_text(json.dumps({**ident, "crowd_id": crowd_id, "persona_ids": [p.persona_id for p in personas],
-                                      **stamp}, indent=2, sort_keys=True) + "\n")
         res = await baseline.record_baseline(self.store, personas, crowd_id=crowd_id, out_path=out_path,
-                                             seed=SESSION_SEED, **self._kw())
+                                             seed=SESSION_SEED, extra_meta=stamp, **self._kw())
         return self._crowd(res)
 
     async def rerun(self, personas, out_path, crowd_id: str, seed: int) -> dict:

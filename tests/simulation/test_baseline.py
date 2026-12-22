@@ -142,6 +142,58 @@ def test_resuming_over_records_made_under_other_settings_is_refused(tmp_path, lo
         _compare(path, out_path=old)
 
 
+def _record(tmp_path, monkeypatch, ps, **kw):
+    """``record_baseline`` with the crowd runner stubbed out: only the identity file is under test."""
+    ran = []
+
+    async def no_crowd(*a, **k):
+        ran.append(k["crowd_id"])
+    monkeypatch.setattr(BL._orch, "run_crowd", no_crowd)
+    args = dict(llm=None, crowd_id="bl", out_path=tmp_path / "base.jsonl", model="fake", prompt_commit="abc1234",
+                seed=3, allow_dirty=True)
+    args.update(kw)
+    run(BL.record_baseline(STORE, ps, **args))
+    return ran
+
+
+def test_extra_meta_round_trips_through_the_identity_file_and_a_resume(tmp_path, monkeypatch):
+    ps = sample(2, 4)
+    extra = {"goals_sha256": "sha256:aaa", "persona_seed": 7}
+    assert _record(tmp_path, monkeypatch, ps, extra_meta=extra) == ["bl"]
+    meta = json.loads(BL.meta_path(tmp_path / "base.jsonl").read_text())
+    assert {k: meta[k] for k in extra} == extra
+    assert {k: meta[k] for k in meta if k not in extra} == {
+        **BL.identity(STORE, model="fake", prompt_commit="abc1234", seed=3), "crowd_id": "bl",
+        "persona_ids": [p.persona_id for p in ps]}
+    assert set(meta) - set(extra) == set(BL.OWN_META_KEYS)
+    before = BL.meta_path(tmp_path / "base.jsonl").read_text()
+    assert _record(tmp_path, monkeypatch, ps, extra_meta=dict(extra)) == ["bl"]         # the same stamp resumes
+    assert BL.meta_path(tmp_path / "base.jsonl").read_text() == before
+    (tmp_path / "base.jsonl").write_text("")
+    assert _compare(tmp_path / "base.jsonl").baseline_sessions == 0                     # compare_edit ignores it
+
+
+@pytest.mark.parametrize("key", ["model", "seed", "session", "crowd_id", "persona_ids", "store_fingerprint"])
+def test_extra_meta_may_not_overwrite_the_baselines_own_fields(tmp_path, monkeypatch, key):
+    with pytest.raises(ValueError, match=key):
+        _record(tmp_path, monkeypatch, sample(2, 4), extra_meta={key: "x", "ok": 1})
+    assert not BL.meta_path(tmp_path / "base.jsonl").exists()
+
+
+@pytest.mark.parametrize("now, word", [({"goals_sha256": "sha256:bbb", "persona_seed": 7}, "goals_sha256"),
+                                       ({"goals_sha256": "sha256:aaa"}, "persona_seed"),
+                                       (None, "goals_sha256"),
+                                       ({"goals_sha256": "sha256:aaa", "persona_seed": 7, "new": 1}, "new")])
+def test_a_resume_with_changed_extra_meta_is_refused_before_any_session(tmp_path, monkeypatch, now, word):
+    ps = sample(2, 4)
+    _record(tmp_path, monkeypatch, ps, extra_meta={"goals_sha256": "sha256:aaa", "persona_seed": 7})
+    before = BL.meta_path(tmp_path / "base.jsonl").read_text()
+    with pytest.raises(BL.BaselineMismatch, match=word):
+        ran = _record(tmp_path, monkeypatch, ps, extra_meta=now)
+        assert not ran
+    assert BL.meta_path(tmp_path / "base.jsonl").read_text() == before
+
+
 def _with_records(tmp_path):
     p = tmp_path / "old.jsonl"
     p.write_text('{"x": 1}\n')
