@@ -241,6 +241,18 @@ Based only on descriptive counts of the downloaded data (no model output has bee
 - **Leave:** the full version has no terminate action. Each session that doesn't end on a purchase click gets a
   final synthetic `leave` step. That mapping is frozen in 5.2 with the rest.
 
+### A2 (2026-12-22): measured cost per step replaces the planning figure
+
+Measured on the deployed Qwen3-30B-A3B-Instruct-2507-FP8, H100, vLLM 0.35.0, with a synthetic ~4,000-token
+shopper-step prompt and ~300 output tokens (`results/2.1-smoke.md`):
+- $0.00186 per step at 1 concurrent call, $0.00027 at 16, and $0.00020 at 48 (warm server).
+- Each cold start costs about $0.16 (131 s).
+
+**Planning figure for §0: $0.0003 per step**, a conservative all-in figure, replacing $0.0004. This only holds if
+**crowd and replay runs keep at least 16 calls in flight**, which is now a requirement for 3.1 and 5.4. Runs below
+that concurrency must be costed at the measured single-call rate. The §0 caps are unchanged; the worst cases now
+project about 25% under them. Already spent: $0.38 of the reserve, on the 2.1 deploy and smoke test.
+
 Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
 - before 5.4's test run, add the frozen prompt and settings commit hash.
