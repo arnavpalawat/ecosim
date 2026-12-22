@@ -188,6 +188,18 @@ svg.flow { display: block; font-family: var(--sans); }
 .sn.on { fill: var(--surface); }
 .touch { stroke: var(--ink); stroke-dasharray: 2 3; opacity: 0.45; fill: none; }
 .legend svg { overflow: visible; }
+.at-rest .dots, .at-rest .st-here { display: none; }
+.dots { pointer-events: none; }
+.fd { fill: var(--accent); }
+.sd { fill: var(--accent); fill-opacity: 0.78; stroke: var(--surface); stroke-width: 0.8; }
+.fd.z-leave, .sd.z-leave { fill: var(--bad); }
+.fd.z-cart, .sd.z-cart { fill: var(--good); }
+.fd.z-cap, .sd.z-cap { fill: var(--cap); }
+.animating .person:not(.done) .ln { stroke: var(--accent); opacity: 0.5; }
+.pulse { fill: none; stroke: var(--accent); stroke-width: 2; transform-box: fill-box; transform-origin: center; pointer-events: none; }
+.pulse.good { stroke: var(--good); stroke-width: 2.5; }
+.st-here { font: 600 9px var(--mono); fill: var(--accent); text-anchor: end; }
+#live { color: var(--ink); }
 @media (prefers-reduced-motion: no-preference) { .step { transition: box-shadow .15s, border-color .15s; } }
 </style>
 
@@ -217,8 +229,10 @@ svg.flow { display: block; font-family: var(--sans); }
     <section class="card lanes-card" aria-label="Shoppers">
       <div class="pagebar" id="pagebar" hidden>
         <button class="filebtn" id="play">▶ Play</button>
-        <input type="range" id="scrub" min="0" max="19" value="19" aria-label="Show paths up to this step">
+        <div class="seg" id="speed"><button id="sp-half" data-v="0.5" aria-pressed="false">½×</button><button id="sp-1" data-v="1" aria-pressed="true">1×</button><button id="sp-2" data-v="2" aria-pressed="false">2×</button></div>
+        <input type="range" id="scrub" min="0" max="19" step="0.05" value="19" aria-label="Time in steps">
         <span class="meta" id="scrubl"></span>
+        <span class="meta" id="live"></span>
       </div>
       <div class="lanes-scroll"><div class="lanes" id="lanes"></div><div id="pageview" hidden></div></div>
       <div class="legend" id="legend"></div>
@@ -555,7 +569,7 @@ function renderMain() {
   const page = S.view === "page";
   $("lanes").hidden = page; $("pageview").hidden = !page; $("pagebar").hidden = !page;
   $("ctl-color").hidden = page; $("ctl-sort").hidden = page;
-  if (page) { syncScrub(); renderPage(); } else renderLanes();
+  if (page) renderPage(); else { if (ANIM.playing) stopPlay(); renderLanes(); }
   renderLegend();
 }
 function render() { renderSummary(); renderMain(); renderDetail(); }
@@ -607,7 +621,7 @@ function wireEls(sec, x, y0, yMax, elPos) {
     else g = `<text x="${x}" y="${y + 10}" class="w-t">${t}</text>`;
     if (e.changed) g += `<rect x="${x - 4}" y="${y}" width="${PV.pageW - 16}" height="${rh}" rx="3" class="w-edit"/><text x="${PV.pageW - 8}" y="${y + 9}" class="w-editt">EDIT</text>`;
     out.push(g);
-    if (e.id) elPos[e.id] = { x: x + Math.min(w + 12, PV.pageW - 26), y: y + rh / 2 };
+    if (e.id) elPos[e.id] = { x: x + Math.min(w + 12, PV.pageW - 26), y: y + rh / 2, cx: x + Math.min(w, PV.pageW - 30) / 2 };
     y += rh;
   }
   return out.join("");
@@ -619,7 +633,6 @@ function flowSVG(v) {
   const W = FX0 + S.cap * PV.dx + 24, H = PV.top + PV.h + PV.bottom;
   const Y = (px) => PV.top + px * k;
   const band = new Map(L.sections.map((s) => [s.name, { y: Y(s.y), h: s.height * k }]));
-  const t = S.t ?? S.cap;
   const isB = S.versions.length > 1 && v !== S.versions[0];
   const rs = S.sessions.filter((r) => (r.page_version ?? "A") === v && S.show.has(r.outcome.type));
   const elPos = {}; const parts = [];
@@ -639,6 +652,7 @@ function flowSVG(v) {
     if (i % 2) parts.push(`<rect x="${FX0 - PV.dx / 2}" y="${b.y}" width="${S.cap * PV.dx}" height="${b.h}" class="band"/>`);
     if (i) parts.push(`<line x1="1" x2="${PV.pageW}" y1="${b.y}" y2="${b.y}" class="w-div"/>`);
     parts.push(`<text x="10" y="${b.y + 12}" class="w-sec">${esc(s.name)}</text>`);
+    parts.push(`<text x="${PV.pageW - 8}" y="${b.y + 12}" class="st-here" data-sec="${esc(s.name)}"></text>`);
     parts.push(wireEls(s, 12, b.y + 16, b.y + b.h - 2, elPos));
     const st = stat.get(s.name);
     parts.push(`<text x="${PV.pageW + 10}" y="${b.y + b.h / 2 - 2}" class="st">${st.reach} reached</text>`);
@@ -653,37 +667,41 @@ function flowSVG(v) {
     const b = band.get(r.steps[i].section) ?? { y: PV.top, h: 0 };
     return [FX0 + i * PV.dx, b.y + b.h * (0.22 + 0.6 * jit(r.persona.persona_id))];
   };
-  const people = []; let selG = "";
+  const people = [], dots = [], model = [];
+  let selG = "";
   for (const r of rs) {
     const pid = r.persona.persona_id;
-    const n = Math.min(r.steps.length - 1, t);
+    const n = r.steps.length - 1;
     if (n < 0) continue;
-    const P = Array.from({ length: n + 1 }, (_, i) => pt(r, i));
+    const idx = model.length;
+    const P = r.steps.map((_, i) => pt(r, i));
     let d = `M${P[0][0]},${P[0][1].toFixed(1)}`;
     for (let i = 1; i < P.length; i++) {
       const [x0, y0] = P[i - 1], [x1, y1] = P[i]; const m = (x0 + x1) / 2;
       d += ` C${m},${y0.toFixed(1)} ${m},${y1.toFixed(1)} ${x1},${y1.toFixed(1)}`;
     }
     const o = r.outcome; const [ex, ey] = P[n];
-    let mark;
-    if (o.step <= t) mark = o.type === "leave" ? `<path d="M${ex - 3.5},${ey - 3.5}l7,7m0,-7l-7,7" class="mk-leave"/>`
+    const end = o.type === "leave" ? `<path d="M${ex - 3.5},${ey - 3.5}l7,7m0,-7l-7,7" class="mk-leave"/>`
       : o.type === "step_cap" ? `<circle cx="${ex}" cy="${ey}" r="3.5" class="mk-cap"/>`
       : `<rect x="${ex - 3.5}" y="${ey - 3.5}" width="7" height="7" class="mk-cart"/>`;
-    else mark = `<circle cx="${ex}" cy="${ey}" r="2.5" class="mk-head"/>`;
     const expo = r.first_exposure_step;
-    if (isB && expo != null && expo <= n) mark += `<circle cx="${P[expo][0]}" cy="${P[expo][1]}" r="3" class="mk-expo"/>`;
+    const hasX = isB && expo != null && expo <= n;
+    const xm = hasX ? `<g class="mk-x"><circle cx="${P[expo][0]}" cy="${P[expo][1]}" r="3" class="mk-expo"/></g>` : "";
     const sel = S.sel?.pid === pid;
-    const g = `<g class="person o-${esc(o.type)}${sel ? " sel" : ""}" data-pid="${esc(pid)}" data-v="${esc(v)}"><title>${esc(pid)} · ${esc(tagOf(r.persona))} · ${esc(OUT[o.type]?.label ?? o.type)}${o.type === "leave" ? " at " + esc(o.section) : ""}</title><path d="${d}" class="hit"/><path d="${d}" class="ln"/>${mark}</g>`;
-    if (!sel) { people.push(g); continue; }
-    // The followed person: numbered steps, and a dotted line to each element they acted on.
-    const on = (i) => (S.step === i && S.sel?.v === v ? " on" : "");
-    let extra = "";
-    r.steps.slice(0, n + 1).forEach((s, i) => {
-      const id = s.action?.target?.id ?? s.action?.id; const q = id && elPos[id];
-      if (q) extra += `<line x1="${q.x}" y1="${q.y}" x2="${P[i][0]}" y2="${P[i][1]}" class="touch"/><circle cx="${q.x}" cy="${q.y}" r="7" class="sn-c${on(i)}"/><text x="${q.x}" y="${q.y + 3}" class="sn${on(i)}">${i}</text>`;
-    });
-    extra += P.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="7" class="sn-c${on(i)}"/><text x="${x}" y="${y + 3}" class="sn${on(i)}">${i}</text>`).join("");
-    selG = g.replace(/<\/g>$/, extra + "</g>");
+    let g = `<g class="person o-${esc(o.type)}${sel ? " sel" : ""}" data-pid="${esc(pid)}" data-v="${esc(v)}" data-i="${idx}"><title>${esc(pid)} · ${esc(tagOf(r.persona))} · ${esc(OUT[o.type]?.label ?? o.type)}${o.type === "leave" ? " at " + esc(o.section) : ""}</title><path d="${d}" class="hit"/><path d="${d}" class="ln"/><g class="mk-end">${end}</g>${xm}`;
+    if (sel) {
+      // The followed person: numbered steps, and a dotted line to each element they acted on.
+      const on = (i) => (S.step === i && S.sel?.v === v ? " on" : "");
+      r.steps.forEach((s, i) => {
+        const id = s.action?.target?.id ?? s.action?.id; const q = id && elPos[id];
+        if (q) g += `<line x1="${q.x}" y1="${q.y}" x2="${P[i][0]}" y2="${P[i][1]}" class="touch"/><circle cx="${q.x}" cy="${q.y}" r="7" class="sn-c${on(i)}"/><text x="${q.x}" y="${q.y + 3}" class="sn${on(i)}">${i}</text>`;
+      });
+      g += P.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="7" class="sn-c${on(i)}"/><text x="${x}" y="${y + 3}" class="sn${on(i)}">${i}</text>`).join("");
+    }
+    g += `</g>`;
+    if (sel) selG = g; else people.push(g);
+    dots.push(`<circle r="3" class="fd" data-i="${idx}"/><circle r="3.4" class="sd" data-i="${idx}"/>`);
+    model.push({ pid, r, P, o, n, expo: hasX ? expo : null, sx: 16 + jit(pid + "/x") * (PV.pageW - 40) });
   }
   const sessHash = rs[0]?.page_hash;
   const mismatch = L.pg?.page_hash && sessHash && L.pg.page_hash !== sessHash;
@@ -691,13 +709,123 @@ function flowSVG(v) {
     (L.pg?.edit ? `<span class="note">edit: ${esc(L.pg.edit)}</span>` : "") +
     (L.derived ? `<span class="note">No page layout loaded, so sections are ordered by when people first reach them.</span>` : "") +
     (mismatch ? `<span class="note warn">This layout's page_hash doesn't match the sessions. It may be for a different page.</span>` : "") + `</div>`;
-  return `<div>${head}<svg class="flow${S.sel ? " has-sel" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Paths of ${rs.length} shoppers through page ${esc(v)}">${parts.join("")}${people.join("")}${selG}</svg></div>`;
+  const cid = "clip-" + String(v).replace(/[^A-Za-z0-9_-]/g, "");
+  const html = `<div>${head}<svg class="flow at-rest${S.sel ? " has-sel" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Paths of ${rs.length} shoppers through page ${esc(v)}">` +
+    `<defs><clipPath id="${cid}"><rect class="cliprect" x="0" y="0" width="${W}" height="${H}"/></clipPath></defs>` +
+    `${parts.join("")}<g class="pulses"></g><g class="lines" clip-path="url(#${cid})">${people.join("")}${selG}</g><g class="dots">${dots.join("")}</g></svg></div>`;
+  return { html, model, elPos, W };
 }
+
+// ---- Animation: dots move through the page while their trails grow across the timeline ----
+const ANIM = { tau: null, playing: false, speed: 1, last: 0, raf: 0, models: [] };
+const RATE = 1.4; // steps per second at 1×
+const easeX = (u) => 1.5 * u - 1.5 * u * u + u * u * u; // x along the drawn bezier
+const easeY = (u) => 3 * u * u - 2 * u * u * u;         // y along the drawn bezier
 
 function renderPage() {
   const vs = S.ver === "paired" ? S.versions : [S.ver];
-  $("pageview").innerHTML = vs.map(flowSVG).join("");
+  const built = vs.map((v) => ({ v, ...flowSVG(v) }));
+  $("pageview").innerHTML = built.map((b) => b.html).join("");
+  const svgs = $("pageview").querySelectorAll("svg.flow");
+  ANIM.models = built.map((b, j) => {
+    const svg = svgs[j]; const people = b.model;
+    for (const g of svg.querySelectorAll(".lines .person")) {
+      const p = people[+g.dataset.i]; p.g = g; p.mkEnd = g.querySelector(".mk-end"); p.mkX = g.querySelector(".mk-x");
+    }
+    for (const c of svg.querySelectorAll(".dots circle")) {
+      const p = people[+c.dataset.i]; if (c.classList.contains("fd")) p.fd = c; else p.sd = c;
+    }
+    return { v: b.v, svg, clip: svg.querySelector(".cliprect"), pulses: svg.querySelector(".pulses"),
+      here: [...svg.querySelectorAll(".st-here")], people, elPos: b.elPos, W: b.W };
+  });
+  drawFrame();
 }
+
+function drawFrame() {
+  const tau = ANIM.tau; const rest = tau == null;
+  const live = [];
+  for (const M of ANIM.models) {
+    M.svg.classList.toggle("at-rest", rest); M.svg.classList.toggle("animating", !rest);
+    const T = rest ? Infinity : tau;
+    const i = rest ? 0 : Math.floor(T), u = rest ? 0 : T - i;
+    M.clip.setAttribute("width", rest ? M.W : Math.max(0, FX0 + (i + easeX(u)) * PV.dx + 1));
+    const here = new Map(); let browsing = 0, left = 0, bought = 0, capped = 0;
+    for (const p of M.people) {
+      const done = T >= p.o.step;
+      if (p.done !== done) { p.done = done; p.g?.classList.toggle("done", done); if (p.mkEnd) p.mkEnd.style.visibility = done ? "" : "hidden"; }
+      const xs = p.expo != null && T >= p.expo;
+      if (p.mkX && p.xs !== xs) { p.xs = xs; p.mkX.style.visibility = xs ? "" : "hidden"; }
+      if (!done) browsing++; else if (p.o.type === "leave") left++; else if (p.o.type === "step_cap") capped++; else bought++;
+      if (rest) continue;
+      let x, y;
+      if (T >= p.n) [x, y] = p.P[p.n];
+      else { const [x0, y0] = p.P[i], [x1, y1] = p.P[i + 1]; x = x0 + (x1 - x0) * easeX(u); y = y0 + (y1 - y0) * easeY(u); }
+      const age = T - p.o.step;
+      const op = age <= 0 ? 1 : Math.max(0, 1 - age / 1.2);
+      const z = age <= 0 ? "" : p.o.type === "leave" ? "z-leave" : p.o.type === "step_cap" ? "z-cap" : "z-cart";
+      if (p.z !== z) { p.z = z; p.fd.setAttribute("class", "fd " + z); p.sd.setAttribute("class", "sd " + z); }
+      p.fd.setAttribute("cx", x.toFixed(1)); p.fd.setAttribute("cy", y.toFixed(1)); p.fd.style.opacity = op;
+      const sx = p.sx - (p.o.type === "leave" && age > 0 ? age * 40 : 0); // leavers slide off the page
+      p.sd.setAttribute("cx", sx.toFixed(1)); p.sd.setAttribute("cy", y.toFixed(1)); p.sd.style.opacity = op;
+      if (!done) { const sec = p.r.steps[Math.min(p.n, u < 0.5 ? i : i + 1)].section; here.set(sec, (here.get(sec) ?? 0) + 1); }
+    }
+    for (const el of M.here) { const c = here.get(el.dataset.sec) ?? 0; const t = c ? `● ${c} here` : ""; if (el.textContent !== t) el.textContent = t; }
+    live.push(`${ANIM.models.length > 1 ? "Page " + M.v + ": " : ""}${browsing} browsing · ${left} left · ${bought} bought${capped ? ` · ${capped} capped` : ""}`);
+  }
+  $("live").textContent = rest ? "" : live.join("   |   ");
+  syncScrub();
+}
+
+function pulse(M, q, good) {
+  const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  c.setAttribute("cx", q.cx ?? q.x); c.setAttribute("cy", q.y); c.setAttribute("r", 9);
+  c.setAttribute("class", "pulse" + (good ? " good" : ""));
+  M.pulses.appendChild(c);
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const frames = reduce ? [{ opacity: 0.9 }, { opacity: 0 }] : [{ transform: "scale(0.3)", opacity: 0.95 }, { transform: "scale(1.7)", opacity: 0 }];
+  try { c.animate(frames, { duration: 800 / Math.sqrt(ANIM.speed), easing: "ease-out" }).onfinish = () => c.remove(); }
+  catch { setTimeout(() => c.remove(), 600); }
+}
+
+// Pulse every element acted on at an integer step in (a, b].
+function firePulses(a, b) {
+  for (const M of ANIM.models) for (const p of M.people) {
+    for (let s = Math.floor(a) + 1; s <= Math.floor(b) && s <= p.n; s++) {
+      const act = p.r.steps[s].action; const id = act?.target?.id ?? act?.id; const q = id && M.elPos[id];
+      if (q) pulse(M, q, s === p.o.step && (p.o.type === "add_to_cart" || p.o.type === "checkout"));
+    }
+  }
+}
+
+function syncScrub() {
+  const mx = S.cap - 1; const t = ANIM.tau == null ? mx : Math.min(ANIM.tau, mx);
+  $("scrub").max = mx;
+  if (Math.abs(+$("scrub").value - t) > 0.01) $("scrub").value = t;
+  $("scrubl").textContent = ANIM.tau == null ? `all ${S.cap} steps` : `step ${t.toFixed(1)}`;
+}
+function stopPlay() { ANIM.playing = false; cancelAnimationFrame(ANIM.raf); $("play").textContent = "▶ Play"; }
+function tick(now) {
+  if (!ANIM.playing) return;
+  const dt = Math.min(0.1, (now - ANIM.last) / 1000); ANIM.last = now;
+  const before = ANIM.tau; ANIM.tau += dt * RATE * ANIM.speed;
+  firePulses(before, ANIM.tau);
+  if (ANIM.tau >= S.cap - 1 + 1.3) { ANIM.tau = null; stopPlay(); drawFrame(); return; } // finish on the complete picture
+  drawFrame();
+  ANIM.raf = requestAnimationFrame(tick);
+}
+$("play").addEventListener("click", () => {
+  if (ANIM.playing) { stopPlay(); return; }
+  if (ANIM.tau == null || ANIM.tau >= S.cap - 1) ANIM.tau = 0;
+  ANIM.playing = true; ANIM.last = performance.now(); $("play").textContent = "❚❚ Pause";
+  firePulses(ANIM.tau - 0.001, ANIM.tau);
+  drawFrame(); ANIM.raf = requestAnimationFrame(tick);
+});
+$("speed").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  ANIM.speed = +b.dataset.v;
+  for (const x of $("speed").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b);
+});
+$("scrub").addEventListener("input", (e) => { stopPlay(); ANIM.tau = +e.target.value; drawFrame(); });
 
 $("pageview").addEventListener("click", (e) => {
   const g = e.target.closest(".person");
@@ -715,24 +843,6 @@ $("pageview").addEventListener("click", (e) => {
   const step = Math.max(0, Math.min((r?.steps.length ?? 1) - 1, Math.round((x - FX0) / PV.dx)));
   select(g.dataset.pid, g.dataset.v, step);
 });
-
-let timer = null;
-function syncScrub() {
-  const mx = S.cap - 1; const t = Math.min(S.t ?? mx, mx);
-  $("scrub").max = mx; $("scrub").value = t;
-  $("scrubl").textContent = t >= mx ? `all ${S.cap} steps` : `up to step ${t}`;
-}
-function stopPlay() { clearInterval(timer); timer = null; $("play").textContent = "▶ Play"; }
-$("play").addEventListener("click", () => {
-  if (timer) { stopPlay(); return; }
-  S.t = 0; $("play").textContent = "❚❚ Pause"; syncScrub(); renderPage();
-  const ms = matchMedia("(prefers-reduced-motion: reduce)").matches ? 700 : 320;
-  timer = setInterval(() => {
-    if (S.view !== "page" || S.t >= S.cap - 1) { S.t = null; stopPlay(); syncScrub(); if (S.view === "page") renderPage(); return; }
-    S.t++; syncScrub(); renderPage();
-  }, ms);
-});
-$("scrub").addEventListener("input", (e) => { stopPlay(); S.t = +e.target.value; syncScrub(); renderPage(); });
 
 fetch("pages.json").then((r) => (r.ok ? r.json() : null)).then((o) => o && ingestPages(o)).catch(() => {});
 fetch("sessions.jsonl").then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); })
