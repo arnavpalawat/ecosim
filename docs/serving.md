@@ -8,8 +8,8 @@ Each model is its own Modal app, so both can exist without clobbering each other
 |---|---|---|
 | `ECOSIM_VLLM_APP_NAME` | `ecosim-vllm` (default) | `ecosim-vllm-8b` |
 | `ECOSIM_VLLM_MODEL` | `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8` | `Qwen/Qwen3-8B-FP8` (official Qwen FP8, Apache-2.0) |
-| `ECOSIM_VLLM_GPU` | `H100` | `L40S` (recommended; see below) |
-| `ECOSIM_VLLM_MAX_LEN` | 16384 | 16384 (native 32,768) |
+| `ECOSIM_VLLM_GPU` | `H100` | `H100` for Test 1 (pre-registration A7; an L40S smoke was slower per step) |
+| `ECOSIM_VLLM_MAX_LEN` | 32768 | 32768 (its native limit) |
 | `ECOSIM_VLLM_CONCURRENCY` | 64 | 64 |
 | `ECOSIM_VLLM_DEFAULT_CHAT_KWARGS` | unset | `{"enable_thinking": false}` |
 | Client `ECOSIM_LLM_EXTRA_BODY` | unset | `{"chat_template_kwargs": {"enable_thinking": false}}` (belt and braces) |

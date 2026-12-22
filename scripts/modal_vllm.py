@@ -30,7 +30,7 @@ https://modal.com/settings/usage. When the limit is reached Modal stops workload
 cap; the per-allocation $20 cap is enforced separately in code by ``ecosim/infrastructure/spend.py``.
 
 Overrides at deploy time (env vars read when this file is imported by ``modal deploy``):
-  ECOSIM_VLLM_GPU (default "H100"; try "L40S" or "A100-80GB"), ECOSIM_VLLM_MODEL, ECOSIM_VLLM_MAX_LEN (default 16384),
+  ECOSIM_VLLM_GPU (default "H100"; try "L40S" or "A100-80GB"), ECOSIM_VLLM_MODEL, ECOSIM_VLLM_MAX_LEN (default 32768),
   ECOSIM_VLLM_CONCURRENCY (default 64), ECOSIM_VLLM_APP_NAME (default "ecosim-vllm"; a second model needs its own),
   ECOSIM_VLLM_DEFAULT_CHAT_KWARGS (default none; '{"enable_thinking": false}' for Qwen3-8B).
 Second model (Qwen3-8B, thinking off): exact values, commands and checks are in docs/serving.md.
@@ -45,7 +45,7 @@ import modal
 APP_NAME = os.environ.get("ECOSIM_VLLM_APP_NAME", "ecosim-vllm")  # a second model gets its own app (docs/serving.md)
 MODEL = os.environ.get("ECOSIM_VLLM_MODEL", "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8")
 GPU = os.environ.get("ECOSIM_VLLM_GPU", "H100")
-MAX_LEN = int(os.environ.get("ECOSIM_VLLM_MAX_LEN", "16384"))  # shopper prompts are a page's text + persona + history
+MAX_LEN = int(os.environ.get("ECOSIM_VLLM_MAX_LEN", "32768"))  # shopper prompts are a page's text + persona + history
 CONCURRENCY = int(os.environ.get("ECOSIM_VLLM_CONCURRENCY", "64"))  # ~50 parallel shoppers + headroom
 # JSON object of chat-template defaults for every request, e.g. '{"enable_thinking": false}' for hybrid Qwen3-8B.
 DEFAULT_CHAT_KWARGS = os.environ.get("ECOSIM_VLLM_DEFAULT_CHAT_KWARGS", "")

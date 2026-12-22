@@ -400,6 +400,41 @@ Test 2:
   The runner checks cumulative spend before each stage and stops instead of overrunning. A scope cut then follows
   §0's order.
 
+### A7 (2026-12-22): prompt development on the tuning users, serving settings and the freeze. Before any model run on test users.
+
+Everything here used the **10 tuning users only** (339 sampled steps; *OPeRA, research data; prompt development, not
+a Test 1 result*). No model has seen a test user's step.
+
+- **The prompt stays as it was (the "control").** The protocol in `docs/prompt-dev.md` was fixed before any call: a
+  candidate replaces the control only with a gain of at least 8 points of macro recall and twice the paired standard
+  error. Qwen3-30B, control against the combined candidate (`replay`): 21.6% against 18.8% over the five classes with
+  at least 20 tuning steps, a difference of -2.8 points (paired SE 2.0). Not eligible. The three single-change
+  candidates were not run: the $1.00 allocation did not stretch to them, so they stay untested, not rejected.
+- **Stated before the test:** on the tuning users the 30B with the frozen prompt is at chance. Its 21.6% sits among
+  the baselines' 20.0% to 24.1% on the same five classes. Its recall by class: `scroll_to` 75.2%, `click_other`
+  26.1%, `click_purchase` 6.6%, `leave` 0%, `back` 0%. Test 1 is run as registered regardless.
+- **The page cap is in estimated tokens (characters / 4).** Real token counts are about 1.5 times higher: prompts
+  reached about 13,000 tokens. The servers' context window was 16,384, and 33 requests in the first pass were refused
+  as too long. The window is now 32,768 for both models. The cap, the pages and the prompt did not change. The refused
+  steps were re-sent unchanged and answered.
+- **Qwen3-8B runs with thinking off,** verified on the live server on both GPU types (the server default equals
+  explicit off; no reasoning field, no think text).
+- **Qwen3-8B runs on an H100, like the 30B.** On an L40S a 16-step smoke took 52 s with 14 calls in flight; on an H100
+  a 32-step smoke took 25 s with 30 in flight. A full comparison of GPUs did not fit the allocation, so this is a
+  choice from two smokes, not a measured optimum. Rule 4 uses each model's own measured cost on its Test 1 run.
+- **Measured cost, 30B, tuning sample:** 172 s of inference for 339 steps with 31.6 calls in flight, $0.00061 per
+  step. Projected Test 1 cost for the three runs: about $3.6, inside the $5.00 allocation.
+- **Prompt development spent $0.92 of its $1.00.**
+- **The Test 1 sample hash** (A6): `37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a`; 1,497
+  test-user steps and 339 tuning-user steps, the same steps as A5 recorded.
+- **The freeze** is `docs/frozen_prompt.json`, written by `tools/freeze_prompt.py` at the commit that adds this
+  amendment. It covers the files, functions and settings that decide what a model is shown and may answer, on both
+  the live-session and the replay path. Test 1 runs refuse to start if anything in it has drifted.
+- **Known at the freeze:** free-running shoppers on the mock store still loop on scrolling in half or more of
+  sessions (`results/dev/shopper-memory.md`). Test 1 does not use free-running sessions. Any change to the page
+  reader or the shopper prompt made to fix that before Test 2 needs a new freeze and a new amendment, and Test 2
+  would then run on a different freeze from Test 1.
+
 Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
 - before 5.4's test run, add the frozen prompt and settings commit hash.
