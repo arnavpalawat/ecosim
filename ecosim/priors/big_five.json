@@ -1,0 +1,19 @@
+{
+ "_source": {
+  "name": "ASSUMPTION, not a sourced table",
+  "table": "none",
+  "year": 2026,
+  "url": "https://www.colby.edu/academics/departments-and-programs/psychology/research-opportunities/personality-lab/the-bfi-2/",
+  "retrieved": "2026-12-22",
+  "method": "Each trait ~ Normal(mean, sd) on a 0-1 scale, clipped to [0,1]. mean 0.5 is a centring convention, NOT a measured population mean. sd 0.17 is chosen to match the order of magnitude of published BFI-2 domain SDs of about 0.6-0.8 on its 1-5 scale (0.15-0.20 of the range): Soto & John 2017 (J. Research in Personality 68, 69-81) report E SD 0.78 (men) and 0.80 (women) in an internet sample, Hogrefe BFI-2-S German population norms report domain SD about 0.64. Those are partially read secondary figures and were not used for the means.",
+  "caveats": "The real US norm means (e.g. the Understanding America Study samples in Soto 2019, hosted at the Colby Personality Lab) were not retrievable here (403). Replace mean with them when available; traits are drawn independently, so inter-trait correlations are absent."
+ },
+ "mean": {
+  "openness": 0.5,
+  "conscientiousness": 0.5,
+  "extraversion": 0.5,
+  "agreeableness": 0.5,
+  "neuroticism": 0.5
+ },
+ "sd": 0.17
+}

@@ -1,0 +1,28 @@
+{
+ "_source": {
+  "name": "U.S. Census Bureau, American Community Survey 1-Year Estimates, 2024",
+  "table": "B01001 Sex by Age",
+  "year": 2024,
+  "geography": "United States",
+  "url": "https://data.census.gov/table/ACSDT1Y2024.B01001",
+  "api": "https://api.census.gov/data/2024/acs/acs1",
+  "retrieved": "2026-12-22",
+  "method": "Summed male+female rows for ages 18+ (variables B01001_007..025 male, _031..049 female) into six bands; shares of the 18+ population."
+ },
+ "counts": {
+  "18-24": 31270959,
+  "25-34": 46198405,
+  "35-44": 45956885,
+  "45-54": 40822885,
+  "55-64": 41687261,
+  "65+": 61245283
+ },
+ "shares": {
+  "18-24": 0.11704005766443311,
+  "25-34": 0.1729100788116167,
+  "35-44": 0.17200612461158357,
+  "45-54": 0.152790735149137,
+  "55-64": 0.1560258971051151,
+  "65+": 0.2292271066581145
+ }
+}

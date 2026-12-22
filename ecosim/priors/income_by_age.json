@@ -1,0 +1,94 @@
+{
+ "_source": {
+  "name": "U.S. Census Bureau, American Community Survey 1-Year Estimates, 2024",
+  "table": "B19037 Age of Householder by Household Income in the Past 12 Months (2024 inflation-adjusted dollars)",
+  "year": 2024,
+  "geography": "United States",
+  "url": "https://data.census.gov/table/ACSDT1Y2024.B19037",
+  "retrieved": "2026-12-22",
+  "method": "The 16 published income brackets were collapsed into 6 bands on bracket edges (<25k = 4 brackets, 25-50k = 5, 50-75k = 2, 75-100k = 1, 100-150k = 2, 150k+ = 2).",
+  "caveats": "HOUSEHOLD income by age of the HOUSEHOLDER (4 age groups), not personal income by personal age. A persona's age band is mapped to its householder group (18-24 -> under25; 25-34 and 35-44 -> 25-44; 45-54 and 55-64 -> 45-64; 65+ -> 65+), so within a group the two age bands share one income distribution. Adults who are not householders (e.g. young adults living with parents) are approximated by the householder table."
+ },
+ "age_band_to_group": {
+  "18-24": "under25",
+  "25-34": "25-44",
+  "35-44": "25-44",
+  "45-54": "45-64",
+  "55-64": "45-64",
+  "65+": "65+"
+ },
+ "by_householder_age": {
+  "under25": {
+   "counts": {
+    "<25k": 1428010,
+    "25-50k": 1329390,
+    "50-75k": 1041246,
+    "75-100k": 627496,
+    "100-150k": 540004,
+    "150k+": 238088
+   },
+   "shares": {
+    "<25k": 0.27439388774601603,
+    "25-50k": 0.25544393276705085,
+    "50-75k": 0.20007670677375383,
+    "75-100k": 0.12057413252363364,
+    "100-150k": 0.10376243650842756,
+    "150k+": 0.04574890368111811
+   }
+  },
+  "25-44": {
+   "counts": {
+    "<25k": 4280595,
+    "25-50k": 6150481,
+    "50-75k": 7073361,
+    "75-100k": 6032491,
+    "100-150k": 9043139,
+    "150k+": 11216491
+   },
+   "shares": {
+    "<25k": 0.09773816015404681,
+    "25-50k": 0.1404329764909836,
+    "50-75k": 0.16150495205582138,
+    "75-100k": 0.13773892916425076,
+    "100-150k": 0.20648058689908919,
+    "150k+": 0.25610439523580825
+   }
+  },
+  "45-64": {
+   "counts": {
+    "<25k": 5449394,
+    "25-50k": 5794662,
+    "50-75k": 6246295,
+    "75-100k": 5558762,
+    "100-150k": 8802655,
+    "150k+": 14279860
+   },
+   "shares": {
+    "<25k": 0.11812706891679609,
+    "25-50k": 0.1256114785283537,
+    "50-75k": 0.13540157308127085,
+    "75-100k": 0.12049785019509825,
+    "100-150k": 0.19081604924066412,
+    "150k+": 0.309545980037817
+   }
+  },
+  "65+": {
+   "counts": {
+    "<25k": 7922235,
+    "25-50k": 8220949,
+    "50-75k": 6393053,
+    "75-100k": 4555335,
+    "100-150k": 5184460,
+    "150k+": 5328694
+   },
+   "shares": {
+    "<25k": 0.210671259777295,
+    "25-50k": 0.2186147826206738,
+    "50-75k": 0.1700066369317516,
+    "75-100k": 0.12113730066800646,
+    "100-150k": 0.1378672457286353,
+    "150k+": 0.14170277427363784
+   }
+  }
+ }
+}

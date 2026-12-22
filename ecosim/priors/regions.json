@@ -1,0 +1,22 @@
+{
+ "_source": {
+  "name": "U.S. Census Bureau, American Community Survey 1-Year Estimates, 2024",
+  "table": "B01001 Sex by Age, by Census Region (geography 0200000US1..4)",
+  "year": 2024,
+  "url": "https://data.census.gov/table/ACSDT1Y2024.B01001",
+  "retrieved": "2026-12-22",
+  "method": "Adults 18+ per Census region, same summation as age_bands.json."
+ },
+ "counts": {
+  "Northeast": 46301439,
+  "Midwest": 54472766,
+  "South": 103427231,
+  "West": 62980242
+ },
+ "shares": {
+  "Northeast": 0.17329571154201673,
+  "Midwest": 0.2038791222802336,
+  "South": 0.38710450422427545,
+  "West": 0.23572066195347421
+ }
+}
