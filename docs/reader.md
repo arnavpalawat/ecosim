@@ -136,4 +136,25 @@ cap, keep it anyway, set `truncated=True`, and report it.
 - **Determinism:** the same page read twice gives an identical `text` and `obs_hash`.
 - **Performance:** layout-mode read of each mock-store page in under 150 ms after settle (report the measured time).
 
+## 8. Resolved during implementation (settled 2026-12-22; behaviour as implemented and tested)
+
+- **Section id** hashes (heading, level, **container tag**, ordinal), so an extra untitled section in one mode can't
+  shift the ordinals of header, nav or footer sections. **Same-page `#anchor` links** hash the anchor.
+- **Empty sections:** container sections (`header`, `nav`, …) are kept even when empty. Loose, heading-grouped
+  sections are dropped when empty. A container's heading is its first heading directly inside it, and isn't repeated
+  in its prose.
+- **Visibility:** layout mode also hides content positioned entirely left of the page. **Static mode can't see
+  stylesheet-based hiding** (a CSS class whose rule sets `display:none`), because it has no stylesheet engine. Only the
+  attribute and inline-style rules in §3 apply. The live simulator uses layout mode, so the hard rule holds there.
+  OPeRA's simplified HTML (the only static input) has no stylesheets. A visually hidden "skip to content" link
+  therefore appears in static mode only.
+- **Thresholds** (module docstring): small = min(w, h) < 16 px, or area < 600 px², or font < 12 px; large = area ≥ 6,000
+  px² or font ≥ 20 px. Low contrast = WCAG ratio < 4.5 (< 3 for text ≥ 24 px, or bold ≥ 18.66 px). A disabled control
+  in the browser's default disabled colour isn't flagged.
+- **Format:** element notes come last, after any `| options:` part. `OUTLINE` is omitted when no section has a
+  heading. `VIEW` shows `(none)` when no headed section is in view. The text has no trailing newline.
+- **Cap, step 5:** if steps 1–4 still leave the text over the cap, removable elements are dropped from the end of the
+  page backwards (never the protected ones in §6).
+- **Measured** on the mock store: a layout read takes 7–25 ms after settle; observations are 210–635 tokens.
+
 Out of scope for 1.3: executing actions (1.4), screenshots, and OPeRA field mapping (5.2/5.3).
