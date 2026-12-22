@@ -143,13 +143,24 @@ def test_guard_passes(name):
 # ---------------------------------------------------------------- what changes in the reader
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["rename-classes", "reorder-footer"])
-def test_neutral_edits_change_no_element_or_section(name):
-    for p, (_, ta, tb, ba, bb) in views(name).items():
+def test_rename_classes_changes_no_element_or_section():
+    for p, (_, ta, tb, ba, bb) in views("rename-classes").items():
         assert not V.changed_ids(ta, tb), p
         assert not V.changed_ids(ba, bb), p
-        if name == "rename-classes":
-            assert ta.text == tb.text and ba.text == bb.text, p
+        assert ta.text == tb.text and ba.text == bb.text, p
+
+
+@pytest.mark.slow
+def test_reorder_footer_changes_only_the_footer_section():
+    for p, (_, ta, tb, ba, bb) in views("reorder-footer").items():
+        ch = V.changed_ids(ba, bb)
+        assert V.changed_ids(ta, tb) == ch, p  # structural: the same at the top, where the footer is below the fold
+        assert len(ch.sections) == 1 and not ch.elements, p
+        sid = next(iter(ch.sections))
+        links = {e.name for e in ba.elements if e.section_id == sid}
+        assert {"About", "Shipping", "Returns", "Contact"} <= links, p  # the changed section is the footer
+        assert V.exposed(bb, ch) and V.exposed(ba, ch), p  # footer in view at the bottom
+        assert not V.exposed(ta, ch) and not V.exposed(tb, ch), p
 
 
 @pytest.mark.slow

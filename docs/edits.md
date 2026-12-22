@@ -107,11 +107,9 @@ baseline hashes). Tests: `tests/evaluation/test_edit_suite.py`. The observation 
   -[e-1422658d] link "Returns" -> /returns.html
   -[e-ed782600] link "Contact" -> /contact.html
   ```
-- **Important for 4.3:** `changed_ids` is **empty** for this edit, because element ids ignore order and
-  `changed_ids` does not compare element order inside a section. So `exposed` is never true and, under the current
-  1.6 definition, no shopper is "exposed": it would be reported as a pipeline check, even though the reader's text
-  does differ when the footer is in view. See the report to the lead; this needs a decision (change `changed_ids` to
-  compare element order, or accept it).
+- **`changed_ids`:** the footer section only (no elements, nothing else). Element ids ignore order, so
+  `changed_ids` also counts a section whose element sequence differs between A and B (same members, different order)
+  as changed. `exposed` is therefore true when the footer is in view, and false at the top of the page.
 
 ### rename-classes
 - **Human sees:** nothing. A screenshot of every product page is byte-identical before and after choosing an option and

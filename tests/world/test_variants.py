@@ -122,6 +122,17 @@ def test_css_class_rename_changes_nothing(store):
     assert a.text == b.text
 
 
+def test_reordering_within_a_section_is_a_changed_section(store):
+    a, = run(_read(store, None))
+    b, = run(_read(store, V.load_edit(store.root / "edits" / "reorder-footer.edit.js")))
+    ch = V.changed_ids(a, b)
+    assert len(ch.sections) == 1 and not ch.elements
+    sid = next(iter(ch.sections))
+    sa = next(s for s in a.sections if s.id == sid)
+    sb = next(s for s in b.sections if s.id == sid)
+    assert sa.element_ids != sb.element_ids and sorted(sa.element_ids) == sorted(sb.element_ids)
+
+
 # ---------------------------------------------------------------- exposure
 
 def test_exposed_prose_only_change_follows_scroll(store):

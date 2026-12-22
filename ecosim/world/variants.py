@@ -365,6 +365,10 @@ def changed_ids(obs_a, obs_b) -> ChangedIds:
     common_a = [s.id for s in obs_a.sections if s.id in sb]
     common_b = [s.id for s in obs_b.sections if s.id in sa]
     sections |= set(common_a) - _lcs_keep(common_a, common_b)
+    # same members in a different order inside a section (ids ignore order) is a change to that section
+    sections |= {i for i in sa.keys() & sb.keys()
+                 if list(sa[i].element_ids) != list(sb[i].element_ids)
+                 and sorted(sa[i].element_ids) == sorted(sb[i].element_ids)}
     anchors = {ea[i].section_id for i in ea.keys() - eb.keys()} | {eb[i].section_id for i in eb.keys() - ea.keys()}
     return ChangedIds(frozenset(elements), frozenset(sections), frozenset(anchors - sections))
 
