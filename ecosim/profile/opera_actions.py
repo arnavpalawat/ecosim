@@ -238,10 +238,13 @@ def map_rows(rows: Sequence[dict], outcome: str, *, session_id: str = "", vocab:
         if i in absorbed:
             continue
         t = truth_type(r, vocab)
+        if t == SEARCH and i not in segs:   # a box-focus click with no typing or submit in its segment
+            t = CLICK_OTHER
         if t is None:
             excl.append(Exclusion(i, exclusion_reason(r) or "unknown"))
             continue
-        steps.append(MappedStep(session_id, i, t, truth_type(r, "full"), _row_kind(r) or "", r,
+        steps.append(MappedStep(session_id, i, t, "click_other" if _row_kind(r) in ("click:search",) and i not in segs else truth_type(r, "full"),
+                                _row_kind(r) or "", r,
                                 consumed=segs.get(i, ())))
     if outcome != "purchase" and rows:
         last = dict(rows[-1])
@@ -294,7 +297,8 @@ def _scroll_detail(row: dict) -> dict:
     return {"direction": "down" if dy >= 0 else "up", "pixels": abs(int(dy))}
 
 
-def _history_item(session_rows: Sequence[dict], i: int, seg_consumed: tuple[int, ...]) -> HistoryItem | None:
+def _history_item(session_rows: Sequence[dict], i: int, seg_consumed: tuple[int, ...] | None) -> HistoryItem | None:
+    """``seg_consumed`` is None when row i does not start a search segment."""
     r = session_rows[i]
     k = _row_kind(r)
     if k is None:
@@ -315,7 +319,7 @@ def _history_item(session_rows: Sequence[dict], i: int, seg_consumed: tuple[int,
             el = next((e for e in obs.elements if m and e.id == m[0]), None)
             if el is not None:
                 ids, role, name, ok = el.id, el.role, el.name, True
-    if k in ("input", "click:search", "click:suggested_term"):
+    if seg_consumed is not None:
         text = ""
         for j in (i, *seg_consumed):
             if _row_kind(session_rows[j]) == "input":
@@ -336,7 +340,7 @@ def _session_history(session_id: str, data_dir: str | None) -> tuple[HistoryItem
     for i in range(len(rows)):
         if i in absorbed:
             continue
-        it = _history_item(rows, i, segs.get(i, ()))
+        it = _history_item(rows, i, segs.get(i))
         if it is not None:
             items.append(it)
     return tuple(items)
