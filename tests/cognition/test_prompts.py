@@ -894,6 +894,13 @@ def test_static_page_changes_four_system_lines_and_nothing_else():
     t = v[0]["content"]
     assert "[below]" not in t and "[above]" not in t and "thinking last" not in t and "every turn" not in t
     assert "already looked at unless" not in t
+    # the control's newer wording about the viewport and what an action changed (neither is known in replay)
+    assert "[in view]" in c[0]["content"] and "is on screen" in c[0]["content"]
+    for gone in ("[in view]", "on screen", "already been read", "changed nothing"):
+        assert gone not in t, gone
+    static_lines = [vl[i] for i in changed]
+    assert static_lines[0].startswith("You simulate one person") and static_lines[1].startswith("- You can only act on")
+    assert static_lines[2].startswith("- You are not told which sections") and static_lines[3].startswith("- No earlier state")
     assert '"--- [s-1a2b3c4d] Title"' in t and "scroll_to" in t and "No earlier state is given" in t
     assert "not told which part" in t and "not told which sections" in t
 

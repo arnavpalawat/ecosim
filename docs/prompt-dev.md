@@ -45,11 +45,20 @@ cap and the share of truncated pages are the same for all.
 
 | Name | What changes | Why | What it should move |
 |---|---|---|---|
-| `control` | Nothing. Today's prompt, byte for byte (tested). | The comparison point. Wins every tie. | |
+| `control` | Nothing. Today's live shopper prompt, byte for byte (tested, and its system text is pinned by hash). | The comparison point. Wins every tie. | |
 | `scroll_runs` | "So far" only. Two or more scrolls in a row become one line: `5-9. scrolled 5 times in a row: 2,140px down`. Six lines then reach further back. | 78% of history lines are scrolls, and the length of the current run differs by what comes next (§1). | Recall on the non-scroll classes, without losing `scroll_to`. Changes the tail on 286 of 339 steps. |
 | `action_guide` | System text only. One added line that says what each of the eight action types does and which fields it takes. | The model picks among types it was never told about. | `back`, `search` and click recall; fewer `read` replies (always wrong in Test 1). |
-| `static_page` | System text only. Four lines that describe a live viewport or a carried state are rewritten to be true in replay: no `[below]`/`[above]`, no "thinking last", no "already looked at", no "update the state". | The model is told to act on markers that aren't there and to update a state it isn't given. | Fewer aimless `scroll_to` replies; a cleaner state. Probably the smallest effect. |
+| `static_page` | System text only. Four lines that describe a live viewport or a carried state are rewritten to be true in replay: no `[below]`/`[above]`/`[in view]`, no "thinking last", no "what is on screen has already been read", no "already looked at", no "don't repeat an action that changed nothing", no "update the state". | The model is told to act on markers that aren't there and to update a state it isn't given. | Fewer aimless `scroll_to` replies; a cleaner state. Probably the smallest effect. |
 | `replay` | All three together. | 339 steps can only detect a large difference (§3). The three changes together are the largest difference we can make, so this is the comparison most likely to be decidable. | Macro recall. |
+
+**The control moved once before any model call on OPeRA (2026-12-22).** The live shopper prompt gained wording from
+the shopper's own development runs on the mock store: the rule about what has been seen now starts "What is on screen
+(sections marked [in view]) has already been read: record what was found as beliefs and plan what comes after" and adds
+"don't repeat an action that changed nothing", and the state rule's "write a new intention" now continues "what they do
+next, having read what is on screen". The control is that prompt. **No candidate's own text changed:** `static_page`
+replaces those two rules whole (with the intro and the layout rule), so its system text is the same as before, and it
+now removes more than it did, which the table above lists. `action_guide` and `scroll_runs` carry the control's new
+wording, as they carry the rest of it. `replay` is still exactly the three together.
 
 `replay` is not a single change. It is here because a protocol that tests three small changes one at a time, at
 this sample size, would most likely end with "no detectable difference" three times.
@@ -129,8 +138,14 @@ Rates: H100 $0.001192/s (30B), L40S $0.000553/s (8B). The budget is GPU seconds 
 | `static_page` | 519 | 6,630 | 7,494 | 8,697 | 8,780 | 2,243 (33.9%) | 0.4% |
 | `replay` | 648 | 6,755 | 7,620 | 8,814 | 8,909 | 2,377 (35.2%) | 0.3% |
 
+**The table was measured before the control's two rules were reworded (§2), and has not been rebuilt** (the local
+sample file has to be rebuilt first). What the rewording changes, from the text alone: the system message of `control`
+and `scroll_runs` is now 555 tokens and of `action_guide` 685 (57 more each), so every prompt figure in those three
+rows is about 57 higher than shown; `static_page` (519) and `replay` (648) are unchanged, and `static_page` is now
+shorter than the control. Run `prompt_dev dry-run` again before the passes and replace the table.
+
 - Truncated at the 8,000-token cap: **75.5%** of steps, for every candidate.
-- The candidates cost the same to run: the longest adds 2% to the prompt.
+- The candidates cost the same to run: the longest adds 2% to the prompt (still true after the rewording).
 - A third of the prompt is shared with the previous step in sample order (21% of steps are on the same page as the
   one before). With 32 calls in flight the previous step is usually still being computed, so **the plan assumes
   nothing is cached.**
