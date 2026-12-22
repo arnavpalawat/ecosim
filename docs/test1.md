@@ -78,6 +78,10 @@ Authority: `docs/PREREGISTRATION.md` section 3 and amendments A1 to A4. Code: `e
   paired-swap permutation tests; the decision rule with its inputs shown; and A1's **secondary** breakdown on the users who
   have a survey (macro recall and uniform accuracy per predictor, and the persona check on those users only). A class a
   predictor never predicted on the uniform sample shows precision (and F1) as n/a.
+- **`report.json` is self-describing** (for the go/no-go report, which has no sidecars): top level `alpha`, `margin`,
+  `decision_level`, `interval_level`, `n_boot`, `n_perm`, `sample_hash`, `sample_name`, `code_commit` (the scorer's);
+  per predictor `provenance`: prompt commit, the code commits the run was started under, sample hash and name, the
+  served model ids, GPU type and rate, `starts` and `resumes`, `dev`, `extra_body`, decoding. No ids, no key.
 
 ## Commands, in order
 

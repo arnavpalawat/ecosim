@@ -481,7 +481,8 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
                allocation: str | None = None, prompt_commit: str | None = None, data_dir=None,
                allow_low_concurrency: bool = False, max_consecutive_failures: int = 20, gpu_type: str | None = None,
                gpu_usd_per_second: float | None = None, sample_hash: str | None = None, prep_workers: int = 4,
-               dev: bool = False, repo_root=None, subset_limit: int | None = None) -> dict:
+               dev: bool = False, repo_root=None, subset_limit: int | None = None, code_commit: str | None = None,
+               sample_name: str | None = None) -> dict:
     """Replay ``sample`` entries, appending one JSON line per step to ``out_path``.
 
     Order of work: (1) build every prepared prompt in up to ``prep_workers`` (<= 4) processes, with no model call;
@@ -502,7 +503,9 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
     logged to ``<out_path>.log.jsonl``. The sidecar ``<out_path stem>.meta.json`` accumulates over resumes: server-up
     seconds, prep seconds, inference seconds, steps, mean calls in flight (inference window), the GPU type and rate,
     the served model ids, the ``extra_body``, the decoding settings, the commit and sample hash. Resuming under
-    another commit, sample, mode or setting is refused. ``subset_limit`` records that ``sample`` is a ``limit_sample`` dev
+    another commit, sample, mode or setting is refused. ``code_commit`` (the commit of the code that ran, which can
+    be later than the prompt commit) is recorded per start, and ``sample_name`` ("test" / "tuning") once, so the final
+    report can check them without the rows. ``subset_limit`` records that ``sample`` is a ``limit_sample`` dev
     subset (dev runs only)."""
     if subset_limit is not None and not dev:
         raise ValueError("a subset run is a dev run: pass dev=True")
@@ -628,11 +631,12 @@ def run_replay(sample: Sequence[dict], *, llm, model: str, variant: str, out_pat
     run = {"t": time.time(), "wall_seconds": wall, "inference_seconds": inf, "steps": state["written"],
            "transport_failed": state["transport_failed"], "retried_transport_rows": n_retry,
            "mean_in_flight": fl["area"] / inf if inf > 0 else 0.0, "concurrency": concurrency, "stopped": state["stopped"],
-           **prep}
+           "code_commit": code_commit, **prep}
     runs = (meta["runs"] if meta else []) + [run]
     tw, ti = sum(r["wall_seconds"] for r in runs), sum(r["inference_seconds"] for r in runs)
     new_meta = {"licence": LICENCE, "model": model, "variant": variant, "prompt_commit": prompt_commit,
-                "sample_hash": sample_hash, "dev": dev, "subset_limit": subset_limit,
+                "sample_hash": sample_hash, "sample_name": sample_name, "dev": dev, "subset_limit": subset_limit,
+                "code_commits": sorted({r.get("code_commit") for r in runs if r.get("code_commit")}),
                 "gpu_usd_per_hour": gpu_usd_per_second * 3600 if gpu_usd_per_second else None, **settings,
                 "served_models": sorted(set((meta or {}).get("served_models", [])) | state["served"]),
                 "wall_seconds": tw, "prep_seconds": sum(r["prep_seconds"] for r in runs), "inference_seconds": ti,
@@ -823,7 +827,8 @@ def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list
                  n_perm: int = 10000, seed: int = SAMPLE_SEED, alpha: float = 0.05, margin: float = 0.03,
                  decision_level: float = 0.975, meta_by_model: dict[str, dict] | None = None,
                  sample: Sequence[dict] | None = None, sample_hash: str | None = None, allow_dev: bool = False,
-                 b4: dict | None = None, survey_users=None) -> dict:
+                 b4: dict | None = None, survey_users=None, sample_name: str | None = None,
+                 code_commit: str | None = None) -> dict:
     """Score every predictor on the steps they all have, and apply the section 3 decision rule (with A3's levels).
 
     ``rows_by_model``: LLM replay rows keyed by model name. ``baselines``: B0-B3 rows (``baselines.baseline_rows``) and,
@@ -845,7 +850,11 @@ def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list
     ``extra_body``; otherwise it is refused, with the reason. ``survey_users`` (user ids with a survey) adds the
     secondary breakdown restricted to those users (A1).
 
-    The rare-type merge (fewer than 20 true steps -> ``other``) is decided on the scored sample, as A5 says."""
+    The rare-type merge (fewer than 20 true steps -> ``other``) is decided on the scored sample, as A5 says.
+
+    For the go/no-go report, which has no access to the local sidecars: the output carries the levels used (``alpha``,
+    ``margin``, ``decision_level``, ``interval_level``, ``n_boot``, ``n_perm``), the ``sample_hash`` and ``sample_name``,
+    the scorer's ``code_commit``, and per predictor a ``provenance`` block (``_provenance``). No ids."""
     allp = {**rows_by_model, **baselines}
     if sample is not None:
         runs = {m: {"rows": rows, "meta": (meta_by_model or {}).get(m), "variant": "full"}
@@ -867,6 +876,11 @@ def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list
                            "dev": any((meta_by_model or {}).get(m, {}).get("dev") for m in rows_by_model),
                            "predictors": {n: {k: v for k, v in m.items() if not k.startswith("_")}
                                           for n, m in met.items()}}
+    out.update(alpha=alpha, margin=margin, decision_level=decision_level, interval_level=0.95, n_boot=n_boot,
+               n_perm=n_perm, sample_hash=sample_hash, sample_name=sample_name, code_commit=code_commit)
+    for n in allp:
+        meta = (meta_by_model or {}).get(n) if n in rows_by_model else ((b4 or {}).get("meta") if n == "B4" else None)
+        out["predictors"][n]["provenance"] = _provenance(meta, by[n].values(), sample_hash, sample_name, code_commit)
     gpu = {m: gpu_cost(meta_by_model.get((m)) if meta_by_model else None) for m in rows_by_model}
     for m in rows_by_model:
         out["predictors"][m].update(gpu_usd_per_step=gpu[m]["usd_per_step"], mean_in_flight=gpu[m]["mean_in_flight"],
@@ -879,6 +893,29 @@ def score_replay(rows_by_model: dict[str, list[dict]], baselines: dict[str, list
         out["survey_subset"] = _survey_subset(allp, by, users, set(survey_users), mapping, merged, n_boot, n_perm, seed,
                                               out["decision"], alpha)
     return out
+
+
+def _provenance(meta: dict | None, rows, sample_hash, sample_name, code_commit) -> dict:
+    """Where one predictor's rows came from, for a reader without the sidecars. A model run (and B4): from its
+    sidecar, plus the served model ids and prompt commits its rows carry. A computed baseline (B0-B3): the sample it was
+    computed on and the scorer's commit; the run fields are None. ``starts`` counts every start of the run, ``resumes``
+    the starts after the first (section 3: every restart is logged)."""
+    if not meta:
+        return {"kind": "computed baseline", "code_commits": [code_commit] if code_commit else [], "prompt_commit": None,
+                "prompt_commits_in_rows": [], "sample_hash": sample_hash, "sample_name": sample_name, "variant": None,
+                "served_models": [], "configured_model": None, "gpu_type": None, "gpu_usd_per_second": None,
+                "gpu_usd_per_hour": None, "starts": 0, "resumes": 0, "dev": False, "extra_body": None, "decoding": None}
+    runs = meta.get("runs") or []
+    return {"kind": "model run", "code_commits": meta.get("code_commits") or [],
+            "prompt_commit": meta.get("prompt_commit"),
+            "prompt_commits_in_rows": sorted({r.get("prompt_commit") for r in rows if r.get("prompt_commit")}),
+            "sample_hash": meta.get("sample_hash"), "sample_name": meta.get("sample_name"), "variant": meta.get("variant"),
+            "served_models": sorted({r.get("served_model") for r in rows if r.get("served_model")}
+                                    | set(meta.get("served_models") or [])),
+            "configured_model": meta.get("configured_model"), "gpu_type": meta.get("gpu_type"),
+            "gpu_usd_per_second": meta.get("gpu_usd_per_second"), "gpu_usd_per_hour": meta.get("gpu_usd_per_hour"),
+            "starts": len(runs), "resumes": max(0, len(runs) - 1), "dev": bool(meta.get("dev")),
+            "extra_body": meta.get("extra_body"), "decoding": meta.get("decoding")}
 
 
 def _survey_subset(allp, by, users, survey_users, mapping, merged, n_boot, n_perm, seed, decision, alpha) -> dict | None:

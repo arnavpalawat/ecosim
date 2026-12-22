@@ -1108,3 +1108,34 @@ def argparse_ns(**kw):
     import argparse
     return argparse.Namespace(**{**dict(sample="test", models=[], b4_model=None, n_boot=20, n_perm=50, out=None, results_dir=None),
                                  **kw})
+
+
+def test_score_output_carries_what_the_final_report_needs_without_the_sidecars(opera, monkeypatch, tmp_path):
+    es = _entries(opera, monkeypatch)
+
+    class Cfg(Flaky):
+        from ecosim.infrastructure.llm_client import Config as _C
+        config = _C("http://x/v1", "Qwen/Qwen3-8B", "sk-SECRET", {"chat_template_kwargs": {"enable_thinking": False}})
+
+    kw = _run_kw(tmp_path, gpu_type="H100", gpu_usd_per_second=0.001, sample_name="tuning")
+    R.run_replay(es[:5], llm=Cfg(), code_commit="c" * 40, **kw)
+    R.run_replay(es, llm=Cfg(), code_commit="d" * 40, **kw)  # one resume, under a later code commit
+    meta = json.loads((tmp_path / "res" / "m-full.meta.json").read_text())
+    assert meta["sample_name"] == "tuning" and meta["code_commits"] == ["c" * 40, "d" * 40]
+    rows = R.load_rows(kw["out_path"])
+    base = B.baseline_rows(es, B.fit([["scroll_to", "leave"]]))
+    before = R.score_replay({"m": rows}, dict(base), n_boot=50, n_perm=50)
+    sc = R.score_replay({"m": rows}, base, n_boot=50, n_perm=50, meta_by_model={"m": meta}, sample=es, sample_hash="H",
+                        sample_name="tuning", code_commit="e" * 40)
+    assert set(before) <= set(sc) and set(before["predictors"]["m"]) <= set(sc["predictors"]["m"])  # keys only grow
+    assert (sc["alpha"], sc["margin"], sc["decision_level"], sc["interval_level"]) == (0.05, 0.03, 0.975, 0.95)
+    assert (sc["sample_hash"], sc["sample_name"], sc["code_commit"], sc["n_boot"]) == ("H", "tuning", "e" * 40, 50)
+    pv = sc["predictors"]["m"]["provenance"]
+    assert pv["prompt_commit"] == "abc1234" == pv["prompt_commits_in_rows"][0] and pv["code_commits"] == ["c" * 40, "d" * 40]
+    assert pv["sample_hash"] == "H" and pv["sample_name"] == "tuning" and pv["served_models"] == ["served-x"]
+    assert pv["gpu_type"] == "H100" and pv["gpu_usd_per_second"] == 0.001 and pv["gpu_usd_per_hour"] == pytest.approx(3.6)
+    assert pv["starts"] == 2 and pv["resumes"] == 1 and pv["configured_model"] == "Qwen/Qwen3-8B"
+    b1 = sc["predictors"]["B1"]["provenance"]
+    assert b1["kind"] == "computed baseline" and b1["sample_hash"] == "H" and b1["starts"] == 0 and b1["served_models"] == []
+    text = json.dumps(sc, default=str)
+    assert "sk-SECRET" not in text and not any(e["session_id"] + ":" in text or e["user_id"] in text for e in es)

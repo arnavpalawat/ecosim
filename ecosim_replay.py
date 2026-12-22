@@ -37,6 +37,14 @@ def _git_short() -> str:
         return ""
 
 
+def _git_full() -> str | None:
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+                              cwd=ROOT).stdout.strip() or None
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
 def _results_dir(sample: str, override: str | None = None) -> Path:
     """Where the per-step rows and sidecars live. ``--results-dir`` moves them (a rehearsal with fake models must not
     write into the repo's ``results/``); ``run`` and ``score`` must then be given the same directory."""
@@ -85,7 +93,7 @@ def cmd_run(a) -> int:
                            dev=a.dev, repo_root=ROOT, prep_workers=a.prep_workers, subset_limit=a.limit,
                            gpu_usd_per_second=(a.gpu_usd_per_hour if a.gpu_usd_per_hour is not None
                                                else meter.prices.gpu_usd_per_hour) / 3600.0,
-                           sample_hash=s["hash"])
+                           sample_hash=s["hash"], code_commit=_git_full(), sample_name=a.sample)
     t = meter.totals()[a.allocation]
     print(json.dumps({k: (round(v, 1) if isinstance(v, float) else v) for k, v in summary.items() if k != "failures"}))
     if summary["retry_transport"] or summary["never_attempted"]:
@@ -137,7 +145,7 @@ def cmd_score(a) -> int:
     try:
         sc = R.score_replay(models, base, n_boot=a.n_boot, n_perm=a.n_perm, meta_by_model=meta, sample=entries,
                             sample_hash=s["hash"], allow_dev=a.sample == "tuning", b4=b4,
-                            survey_users=R.survey_user_ids())
+                            survey_users=R.survey_user_ids(), sample_name=a.sample, code_commit=_git_full())
     except R.IncompleteRun as e:
         print(e)
         return 2
