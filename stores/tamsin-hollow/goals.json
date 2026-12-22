@@ -1,0 +1,12 @@
+[
+  {"goal": "I want a print to hang above my sofa", "price_hint": 60, "weight": 1},
+  {"goal": "I need a gift for my sister's housewarming and I would like to spend about $40", "price_hint": 40, "weight": 1},
+  {"goal": "I'm just looking around to see what this store has, nothing specific in mind", "weight": 1.5},
+  {"goal": "I'm furnishing the living room of my first apartment and need a few cosy things", "price_hint": 150, "weight": 1},
+  {"goal": "I need a rug for my entryway and want to compare the sizes and prices before I decide", "price_hint": 120, "weight": 1},
+  {"goal": "I want a warm throw blanket for the sofa this winter", "price_hint": 90, "weight": 1},
+  {"goal": "I'm looking for a coffee mug, and I'd rather not pay much for it", "price_hint": 20, "weight": 1},
+  {"goal": "I need two pillows to go with my grey couch", "price_hint": 50, "weight": 1},
+  {"goal": "A friend mentioned this store and I want to compare its prices with others before I buy anything", "weight": 1},
+  {"goal": "I'm redecorating a bedroom and want a print and a throw that go well together", "price_hint": 120, "weight": 1}
+]

@@ -68,6 +68,33 @@ class Store:
 
 # ---------------------------------------------------------------- schema
 
+def load_goals(store: "Store") -> list[dict]:
+    """The store's shopper goals (``goals.json``: a list of ``{"goal": str, "weight": >0 (optional), "price_hint":
+    >0 (optional)}``), in the shape ``profile_sampler.sample(goals=...)`` takes. Raises ``FactsError`` if the file is
+    missing or malformed. The file is part of what a test freezes by commit hash."""
+    path = store.root / "goals.json"
+    try:
+        goals = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise FactsError(f"{path}: cannot read goals: {e}") from e
+    problems = []
+    if not isinstance(goals, list) or not goals:
+        problems.append("must be a non-empty list")
+    else:
+        for i, g in enumerate(goals):
+            if not isinstance(g, dict) or not isinstance(g.get("goal"), str) or not g["goal"].strip():
+                problems.append(f"[{i}] needs a non-empty string 'goal'")
+                continue
+            for k in ("weight", "price_hint"):
+                if k in g and not (_is_num(g[k]) and g[k] > 0):
+                    problems.append(f"[{i}] {k} must be a positive number")
+            if set(g) - {"goal", "weight", "price_hint"}:
+                problems.append(f"[{i}] unknown keys {sorted(set(g) - {'goal', 'weight', 'price_hint'})}")
+    if problems:
+        raise FactsError(f"{path}: " + "; ".join(problems))
+    return goals
+
+
 def _is_num(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
