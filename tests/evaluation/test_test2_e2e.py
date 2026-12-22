@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,11 @@ from ecosim.world.store import load_store  # noqa: E402
 from tests.policy.test_llm_policy import FakeLLM, act, shopper  # noqa: E402
 
 
+# the runner checks that the prompt commit is the current commit (orchestrator.check_prompt_commit)
+PC = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True,
+                    cwd=Path(__file__).resolve().parent).stdout.strip()
+
+
 def script(pg, n):
     """The scripted shopper; with no Add to cart button on the product page (the mechanical edit) it gives up."""
     if pg.path.startswith("/products/") and pg.find("select", "Material")[1] == "Canvas" \
@@ -31,14 +37,18 @@ def script(pg, n):
 
 def test_tiny_run_end_to_end(tmp_path):
     store = load_store(test2.STORE_SLUG)
-    cfg = test2.Test2Config(model="fake-model", prompt_commit="abc1234", out_dir=str(tmp_path / "t2"), n_baseline=12,
+    cfg = test2.Test2Config(model="fake-model", prompt_commit=PC, out_dir=str(tmp_path / "t2"), n_baseline=12,
                             determinism_pairs=4, null_pairs=8, mechanical_pairs=6, pilot_pairs=6, concurrency=4,
                             n_boot=100, edits=("remove-add-to-cart", "rename-classes"))
     llm = FakeLLM(script)
-    backend = test2.LiveBackend(store, llm, model="fake-model", prompt_commit="abc1234", concurrency=4)
+    backend = test2.LiveBackend(store, llm, model="fake-model", prompt_commit=PC, concurrency=4)
     out = asyncio.run(test2.run_test2(cfg, backend, log=lambda s: None))
-    assert out.status == "complete", out.message
+    # 12 baseline personas cannot supply the 100-pair minimum of a neutral edit: that stage is INCOMPLETE (A6: a stage
+    # is complete only at its requested count), everything before it finished and was scored
+    assert out.status == "incomplete" and "ran out after 12 of 100 pairs" in out.message, out.message
     d = Path(cfg.out_dir)
+    assert (d / "edit-remove-add-to-cart.done.json").exists() and not (d / "edit-rename-classes.done.json").exists()
+    assert (d / "edit-rename-classes.incomplete.json").exists()
     for f in ("baseline", "determinism", "null-symmetry", "edit-remove-add-to-cart", "edit-rename-classes"):
         recs = list(read_jsonl(d / f"{f}.jsonl"))
         assert recs and all(validate_record(r) == [] for r in recs), f
@@ -46,12 +56,12 @@ def test_tiny_run_end_to_end(tmp_path):
     assert len(list(read_jsonl(d / "edit-remove-add-to-cart.jsonl"))) == 6
 
     md = (d / "report.md").read_text()
-    assert scorer.MOCK_LABEL in md and "abc1234" in md and "fake-model" in md
+    assert scorer.MOCK_LABEL in md and PC in md and "fake-model" in md
     assert "pass (pipeline check: zero discordant pairs" in md                  # 4a: the scripted model never varies
     assert "Not run" in md and "vague-cta" in md                                  # edits outside this tiny run
     j = json.loads((d / "report.json").read_text())
-    assert j["status"] == "complete" and j["provenance"]["page_hashes_seen"]["A"]
-    assert "B:rename-classes" in j["provenance"]["page_hashes_seen"]
+    assert j["status"] == "incomplete" and j["provenance"]["page_hashes_seen"]["A"]
+    assert j["scorer"]["results"]["mechanical"]["outcome"] == "add_to_cart"          # A6
 
     # the no-op edit: nobody is exposed, so every B session is the baseline session relabelled: a pipeline check
     rn = list(read_jsonl(d / "edit-rename-classes.jsonl"))
@@ -62,7 +72,7 @@ def test_tiny_run_end_to_end(tmp_path):
                                {"crowd_id": test2.BASELINE_CROWD, "page_version": "B"}, sample_size=ss, n_boot=100)
     assert r.pipeline_check and r.classification == "pass" and "pipeline check" in r.verdict
 
-    # a second run finds everything finished and makes no model call
+    # a second run retries only the unfinished stage; nobody is exposed, so it makes no model call
     before = len(llm.calls)
     again = asyncio.run(test2.run_test2(cfg, backend, log=lambda s: None))
-    assert again.status == "complete" and len(llm.calls) == before
+    assert again.status == "incomplete" and len(llm.calls) == before
