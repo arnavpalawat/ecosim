@@ -1,0 +1,22 @@
+{
+ "_source": {
+  "name": "Pew Research Center, 'Online Shopping and Purchasing Preferences' (American Trends Panel Wave 13)",
+  "table": "How often Americans make online purchases",
+  "year": 2016,
+  "url": "https://www.pewresearch.org/internet/2016/12/19/online-shopping-and-purchasing-preferences/",
+  "retrieved": "2026-12-22",
+  "method": "Published shares (weekly or more 15%, a few times a month 28%, less often 37%, never 20%; weekly splits 4% several times a week + 10% about once a week, which rounds to 15%). 'never' is dropped and the other three renormalised by 80, because every persona is an online shopper by construction.",
+  "caveats": "2016 data, about ten years old; online shopping has grown since, so this probably understates frequency. Treated as an assumption of 'roughly right', not a current fact. No age/income cross-tab is used."
+ },
+ "published_pct": {
+  "never": 20,
+  "less_often": 37,
+  "few_times_month": 28,
+  "weekly_or_more": 15
+ },
+ "shares": {
+  "weekly_or_more": 0.1875,
+  "few_times_month": 0.35,
+  "less_often": 0.4625
+ }
+}
