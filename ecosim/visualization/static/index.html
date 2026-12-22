@@ -130,7 +130,7 @@ input[type="range"] { accent-color: var(--accent); min-width: 0; }
 .s-confirm { background: var(--s4); color: var(--s4i); }
 .a-scroll_to { background: var(--a-scroll); } .a-click { background: var(--a-click); } .a-read { background: var(--a-read); }
 .a-select_option { background: var(--a-select); } .a-set_quantity { background: var(--a-qty); } .a-search { background: var(--a-search); }
-.a-back { background: var(--a-back); } .a-leave { background: var(--a-leave); }
+.a-back { background: var(--a-back); } .a-leave { background: var(--a-leave); } .a-error { background: var(--a-back); }
 .bya .c { color: var(--a-ink); }
 .c.cart { background: var(--good) !important; color: var(--surface) !important; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp1) var(--sp3); padding: var(--sp2) 12px; border-top: 1px solid var(--line); font-size: var(--t1); color: var(--muted); }
@@ -391,14 +391,15 @@ svg.flow { display: block; font-family: var(--sans); }
 <script>
 (() => {
 const STAGES = ["explore", "evaluate", "compare", "decide", "confirm"];
-const GLYPH = { scroll_to: "↓", click: "●", read: "≡", select_option: "◇", set_quantity: "#", search: "?", back: "←", leave: "✕" };
+const GLYPH = { scroll_to: "↓", click: "●", read: "≡", select_option: "◇", set_quantity: "#", search: "?", back: "←", leave: "✕", error: "!" };
 const OUT = {
   add_to_cart: { label: "cart", color: "var(--good)" },
   checkout: { label: "checkout", color: "var(--good)" },
   leave: { label: "left", color: "var(--bad)" },
   step_cap: { label: "step cap", color: "var(--cap)" },
+  error: { label: "error", color: "var(--cap)" },
 };
-const OUT_ORDER = ["add_to_cart", "checkout", "leave", "step_cap"];
+const OUT_ORDER = ["add_to_cart", "checkout", "leave", "step_cap", "error"];
 
 const S = { sessions: [], byPerson: new Map(), versions: [], ver: null, colorBy: "stage", sort: "id",
   show: new Set(OUT_ORDER), sel: null, step: null, cap: 20, view: "lanes", pages: null, t: null };
@@ -410,20 +411,44 @@ const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const vOf = (r) => r.page_version ?? "A";
 
 function tagOf(p) {
+  if (p.price_sensitivity == null && p.patience == null) return "no persona";
   const t = [];
   if (p.price_sensitivity >= 0.66) t.push("price-sensitive"); else if (p.price_sensitivity <= 0.33) t.push("price-relaxed");
   if (p.patience <= 0.33) t.push("impatient"); else if (p.patience >= 0.66) t.push("patient");
   return t.join(", ") || "typical";
 }
 
-// ---- Load: the same path for mock and real logs (JSONL, one SessionLog per line) ----
+// ---- Load: the same path for mock and real logs (JSONL, one session record per line, docs/logs.md) ----
+// The views were written around one outcome word per session and an action that carries its own target.
+// normalize() derives both from the logged fields, once, and leaves every logged field in place.
+function normalize(r) {
+  if (!r.persona) r.persona = { persona_id: String(r.session_id ?? "").split("/")[1] || "none" };
+  const o = r.outcome;
+  // A shopper who added to cart and then left or ran out of steps counts as "cart".
+  if (o.type == null) o.type = o.end === "checkout" || o.end === "error" ? o.end : o.add_to_cart ? "add_to_cart" : o.end;
+  o.at = o.type === "add_to_cart" && o.add_to_cart_at != null ? o.add_to_cart_at : o.step;
+  o.at_section = r.steps[o.at]?.section ?? o.section;
+  for (const s of r.steps) {
+    const a = s.action;
+    if (!a || typeof a.target !== "string") continue;
+    a[a.type === "scroll_to" ? "section" : "id"] = a.target;
+    if (s.target) a.target = s.target; else delete a.target;
+  }
+  return r;
+}
+// True when the step was taken on a page other than the one pages.json has for the session's version.
+function offPage(r, s) {
+  const h = S.pages?.pages?.[vOf(r)]?.page_hash;
+  return h != null && s.page_hash != null && s.page_hash !== h;
+}
+
 function parseJSONL(text) {
   const out = []; let bad = 0;
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const r = JSON.parse(line);
-      if (r && Array.isArray(r.steps) && r.persona && r.persona.persona_id && r.outcome) out.push(r); else bad++;
+      if (r && Array.isArray(r.steps) && r.steps.length && r.outcome) out.push(normalize(r)); else bad++;
     } catch { bad++; }
   }
   return { out, bad };
@@ -431,7 +456,7 @@ function parseJSONL(text) {
 
 function ingest(text, label) {
   const { out, bad } = parseJSONL(text);
-  if (!out.length) { $("src").textContent = label; showError(`No sessions in ${label}. Each line must be one SessionLog object with persona, steps and outcome.`); return; }
+  if (!out.length) { $("src").textContent = label; showError(`No sessions in ${label}. Each line must be one session record with steps and an outcome.`); return; }
   S.sessions = out;
   S.byPerson = new Map();
   for (const r of out) {
@@ -566,8 +591,8 @@ function laneHTML(r, pid, v, showVer) {
   for (let i = 0; i < COLS; i++) {
     const s = r.steps[i];
     if (!s) { cells.push(`<span></span>`); continue; }
-    const t = s.action?.type ?? "read";
-    const isCart = r.outcome.step === i && (r.outcome.type === "add_to_cart" || r.outcome.type === "checkout");
+    const t = s.action?.type ?? (s.error ? "error" : "read");
+    const isCart = r.outcome.at === i && (r.outcome.type === "add_to_cart" || r.outcome.type === "checkout");
     const cls = ["c", S.colorBy === "stage" ? `s-${s.state?.stage}` : `a-${t}`,
       i < reusedUpTo ? "reused" : "", isB && expo === i ? "expo" : "", isCart ? "cart" : "",
       S.sel?.pid === pid && S.sel?.v === v && S.step === i ? "focus" : ""].filter(Boolean).join(" ");
@@ -655,8 +680,10 @@ function select(pid, v, step) {
 
 function actionText(a) {
   if (!a) return "";
+  const named = a.target?.text; // a scroll names its section by heading when there is one
+  if (a.type === "scroll_to" && named) return `${GLYPH[a.type]} <b>scroll_to</b> <span class="tx">"${esc(named)}"</span>`;
   const args = Object.entries(a).filter(([k]) => k !== "type" && k !== "target").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
-  const tgt = a.target ? ` <span class="tx">on ${esc(a.target.role ?? "")} "${esc(a.target.text ?? "")}"</span>` : "";
+  const tgt = a.target && a.type !== "scroll_to" ? ` <span class="tx">on ${esc(a.target.role ?? "")} "${esc(a.target.text ?? "")}"</span>` : "";
   return `${GLYPH[a.type] ?? ""} <b>${esc(a.type)}</b> ${esc(args)}${tgt}`;
 }
 
@@ -677,7 +704,8 @@ function renderDetail() {
     .map(([k, x]) => `<div><dt>${k}</dt><dd>${esc(x ?? "n/a")}</dd></div>`).join("");
   const outText = o.type === "leave" ? `Left at step ${o.step} in <b>${esc(secLabel(o.section, v))}</b>`
     : o.type === "step_cap" ? `Hit the step cap at step ${o.step}`
-    : `${meta.label[0].toUpperCase() + meta.label.slice(1)} at step ${o.step} in <b>${esc(secLabel(o.section, v))}</b>`;
+    : o.type === "error" ? `Stopped by an error at step ${o.step}`
+    : `${meta.label[0].toUpperCase() + meta.label.slice(1)} at step ${o.at} in <b>${esc(secLabel(o.at_section, v))}</b>`;
   let other = "";
   if (twin.length === 2) {
     const ov = twin.find((x) => x !== v); const oo = by[ov].outcome;
@@ -690,7 +718,7 @@ function renderDetail() {
   const steps = r.steps.map((s, i) => {
     const st = s.state ?? {};
     const reused = isB && i < (expo ?? r.steps.length);
-    const beliefs = (st.beliefs ?? []).map((b) => `<li><span><b>${esc(b.object)}</b> ${esc(b.attribute)}: ${esc(b.judgement)}</span><span class="cf">${b.confidence != null ? pct(b.confidence) : ""}</span><span class="ev">${esc(b.evidence)}</span></li>`).join("");
+    const beliefs = (st.beliefs ?? []).map((b) => `<li><span><b>${esc(b.object)}</b> ${esc(b.attribute)}: ${esc(b.judgement)}</span><span class="cf">${typeof b.confidence === "number" ? pct(b.confidence) : esc(b.confidence ?? "")}</span><span class="ev">${esc(b.evidence)}</span></li>`).join("");
     const doubts = (st.doubts ?? []).map((x) => `<li>${esc(x)}</li>`).join("");
     const u = s.usage ?? {};
     const inner = (beliefs ? `<div class="k">beliefs</div><ul class="bl">${beliefs}</ul>` : "") + (doubts ? `<div class="k">doubts</div><ul class="dbt">${doubts}</ul>` : "");
@@ -701,7 +729,7 @@ function renderDetail() {
       <div class="shead"><span class="n">${i}</span><span>${esc(secLabel(s.section, v))}</span><span class="stg"><i class="sw s-${esc(st.stage)}"></i>${esc(st.stage ?? "?")}</span>
         ${isB && expo === i ? `<span class="edit">edit seen</span>` : ""}${reused ? `<span class="k">reused</span>` : ""}</div>
       ${st.intention ? `<p class="intent">“${esc(st.intention)}”</p>` : ""}
-      <p class="act">${actionText(s.action)}</p>
+      <p class="act">${s.action ? actionText(s.action) : esc(s.error ?? "")}</p>
       ${inner ? (S.step === i ? inner : `<details class="more"><summary>beliefs</summary>${inner}</details>`) : ""}
       ${useTxt ? `<div class="use" title="${esc(useTip)}">${useTxt}</div>` : ""}
     </article>`;
@@ -817,8 +845,9 @@ function flowSVG(v) {
   const stat = new Map(L.sections.map((s) => [s.name, { reach: 0, left: 0, cart: 0 }]));
   for (const r of rs) {
     for (const name of new Set(r.steps.map((x) => x.section))) if (stat.has(name)) stat.get(name).reach++;
-    const st = stat.get(r.outcome.section);
-    if (st) { if (r.outcome.type === "leave") st.left++; else if (r.outcome.type === "add_to_cart" || r.outcome.type === "checkout") st.cart++; }
+    const o = r.outcome;
+    if (o.type === "leave") { const st = stat.get(o.section); if (st) st.left++; }
+    else if (o.type === "add_to_cart" || o.type === "checkout") { const st = stat.get(o.at_section); if (st) st.cart++; }
   }
   L.sections.forEach((s, i) => {
     const b = band.get(s.name);
@@ -855,7 +884,7 @@ function flowSVG(v) {
     }
     const o = r.outcome; const [ex, ey] = P[n];
     const end = o.type === "leave" ? `<path d="M${ex - 3.5},${ey - 3.5}l7,7m0,-7l-7,7" class="mk-leave"/>`
-      : o.type === "step_cap" ? `<circle cx="${ex}" cy="${ey}" r="3.5" class="mk-cap"/>`
+      : o.type === "step_cap" || o.type === "error" ? `<circle cx="${ex}" cy="${ey}" r="3.5" class="mk-cap"/>`
       : `<rect x="${ex - 3.5}" y="${ey - 3.5}" width="7" height="7" class="mk-cart"/>`;
     const expo = r.first_exposure_step;
     const hasX = isB && expo != null && expo <= n;
@@ -876,12 +905,11 @@ function flowSVG(v) {
     dots.push(`<circle r="3" class="fd" data-i="${idx}"/><circle r="3.4" class="sd" data-i="${idx}"/>`);
     model.push({ pid, r, P, o, n, expo: hasX ? expo : null, sx: 16 + jit(pid + "/x") * (PV.pageW - 40) });
   }
-  const sessHash = rs[0]?.page_hash;
-  const mismatch = L.pg?.page_hash && sessHash && L.pg.page_hash !== sessHash;
+  const off = rs.reduce((n, r) => n + r.steps.filter((s) => offPage(r, s)).length, 0);
   const head = `<div class="flowhead"><b>${esc(v)}</b><span class="muted">${rs.length} shoppers</span>` +
     (L.pg?.edit ? `<span class="muted">edit ${esc(L.pg.edit)}</span>` : "") +
     (L.derived ? `<span class="muted">derived layout</span>` : "") +
-    (mismatch ? `<span class="warn">layout hash differs from sessions</span>` : "") + `</div>`;
+    (off ? `<span class="warn">${off} steps on other pages</span>` : "") + `</div>`;
   const cid = "clip-" + String(v).replace(/[^A-Za-z0-9_-]/g, "");
   const html = `<div>${head}<svg class="flow at-rest${S.sel ? " has-sel" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Paths of ${rs.length} shoppers through page ${esc(v)}">` +
     `<defs><clipPath id="${cid}"><rect class="cliprect" x="0" y="0" width="${W}" height="${H}"/></clipPath></defs>` +

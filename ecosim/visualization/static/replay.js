@@ -278,7 +278,7 @@
     const counts = { alive: 0, left: 0, cart: 0, cap: 0 }, secDead = new Map(), secWin = new Map();
     ys.length = 0; let rewind = false;
     for (const a of L.agents) {
-      a.st = idx < a.tEnd ? "alive" : a.o.type === "leave" ? "left" : a.o.type === "step_cap" ? "cap" : "cart";
+      a.st = idx < a.tEnd ? "alive" : a.o.type === "leave" ? "left" : a.o.type === "step_cap" || a.o.type === "error" ? "cap" : "cart";
       counts[a.st]++;
       posAt(a, idx);
       if (a.st === "alive") { ys.push(a.p[1]); if (a.cached) rewind = true; }
@@ -288,7 +288,7 @@
       if (a.st === "alive") continue;
       if (!a.cached) cacheTrail(L, a);
       const m = a.st === "left" ? secDead : a.st === "cart" ? secWin : null;
-      if (m) m.set(a.o.section, (m.get(a.o.section) ?? 0) + 1);
+      if (m) { const k = a.st === "cart" ? a.o.at_section : a.o.section; m.set(k, (m.get(k) ?? 0) + 1); }
     }
 
     // Camera: a critically damped spring on scroll position and zoom.
@@ -498,7 +498,7 @@
     const i = Math.max(0, Math.min(best.n, Math.floor(R.tau))); const s = best.r.steps[i];
     const status = best.st === "alive" ? `step ${i}, ${secLabel(s.section, best.r.page_version)}, ${s.state?.stage ?? ""}`
       : best.st === "left" ? `left at ${best.o.section}, step ${best.o.step}`
-      : best.st === "cart" ? `cart at step ${best.o.step}` : "hit the step cap";
+      : best.st === "cart" ? `cart at step ${best.o.at}` : best.o.type === "error" ? "stopped by an error" : "hit the step cap";
     const said = best.st === "alive" ? s.state?.intention : best.r.steps[best.n]?.state?.intention;
     const key = `${best.pid}|${status}|${said}`;
     if (key !== R.tipKey) {
