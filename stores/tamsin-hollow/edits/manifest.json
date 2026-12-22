@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "store": "tamsin-hollow",
+  "note": "Frozen by 4.1. page_hashes name the exact page version (ecosim.world.variants.page_hash) a run used. The edit JS is the content of the *.edit.js file.",
+  "baseline_page_hashes": {
+    "/products/dune-gradient-print.html": "pv-04bc7cfb33702eff",
+    "/products/fern-study-print.html": "pv-26ce27aa665dfa8c",
+    "/products/fieldstone-flatweave-rug.html": "pv-0767f98a340bbb0b",
+    "/products/harbor-lines-print.html": "pv-cf395ed21de22db6",
+    "/products/hearth-stoneware-mug.html": "pv-9b7ba5410d73a45e",
+    "/products/marlow-wool-throw.html": "pv-880cf2538a24e23e",
+    "/products/oatfield-linen-pillow.html": "pv-b73d1afebda493e0",
+    "/products/ridgeline-stripe-pillow.html": "pv-739220c1cb051f3a"
+  },
+  "edits": [
+    {
+      "name": "remove-add-to-cart",
+      "file": "edits/remove-add-to-cart.edit.js",
+      "kind": "mechanical",
+      "expected": "worse",
+      "role": "4b-mechanical",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:9d7ecd4305fb92fe01c4d0a1133c6caddada16e42285862df0c70db70e3dab06",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-f88bb90a45f15169",
+        "/products/fern-study-print.html": "pv-cdf509f8e30d8a1f",
+        "/products/fieldstone-flatweave-rug.html": "pv-dec8c868ba973b91",
+        "/products/harbor-lines-print.html": "pv-bd9e1a8ad61fbe32",
+        "/products/hearth-stoneware-mug.html": "pv-b815cf363004da68",
+        "/products/marlow-wool-throw.html": "pv-d4c4b30294d9a32a",
+        "/products/oatfield-linen-pillow.html": "pv-e1e665344ee42285",
+        "/products/ridgeline-stripe-pillow.html": "pv-0e41f516042eac50"
+      }
+    },
+    {
+      "name": "hide-price",
+      "file": "edits/hide-price.edit.js",
+      "kind": "defect",
+      "expected": "worse",
+      "role": "4b-behavioural",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:1935aae4bac65e5010e0e27c9a46cb4b4a5de99f0b1cab715b02c0e353cb5bff",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-00c174db7ce3eed1",
+        "/products/fern-study-print.html": "pv-61aed53fa5899c84",
+        "/products/fieldstone-flatweave-rug.html": "pv-f207d866ff592705",
+        "/products/harbor-lines-print.html": "pv-82603503b71699e8",
+        "/products/hearth-stoneware-mug.html": "pv-c1ac0505df2f2ca0",
+        "/products/marlow-wool-throw.html": "pv-28a9341a577dda0d",
+        "/products/oatfield-linen-pillow.html": "pv-240727f7e7dbf151",
+        "/products/ridgeline-stripe-pillow.html": "pv-5abe9e6bf238c5a5"
+      }
+    },
+    {
+      "name": "vague-cta",
+      "file": "edits/vague-cta.edit.js",
+      "kind": "defect",
+      "expected": "worse",
+      "role": "4b-behavioural",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:0e39807a6d0d3045a18789f55122532598a2ad2ec96e8bdc0cc27d0e7024e64d",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-1114fd0c759fb522",
+        "/products/fern-study-print.html": "pv-30c3445f059292f2",
+        "/products/fieldstone-flatweave-rug.html": "pv-3083ec589cb6da9a",
+        "/products/harbor-lines-print.html": "pv-1f990200383ec6ba",
+        "/products/hearth-stoneware-mug.html": "pv-53ec952d69ade034",
+        "/products/marlow-wool-throw.html": "pv-a257d25f29969791",
+        "/products/oatfield-linen-pillow.html": "pv-5f78766cf4763d66",
+        "/products/ridgeline-stripe-pillow.html": "pv-1fb8b81f28c619a1"
+      }
+    },
+    {
+      "name": "pricing-below-fold",
+      "file": "edits/pricing-below-fold.edit.js",
+      "kind": "defect",
+      "expected": "worse",
+      "role": "4b-behavioural",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:26d0b15af93cd8ea850102eb6c999120b5724e3c1264591b53035d43051b5388",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-5c86430deefb9c4f",
+        "/products/fern-study-print.html": "pv-67949d1584ca28a6",
+        "/products/fieldstone-flatweave-rug.html": "pv-ea4258e49848c398",
+        "/products/harbor-lines-print.html": "pv-aa69bdd68a519654",
+        "/products/hearth-stoneware-mug.html": "pv-db25ef08666b9e5c",
+        "/products/marlow-wool-throw.html": "pv-8182c3e4bcc0b856",
+        "/products/oatfield-linen-pillow.html": "pv-ac5aeed01adb6dec",
+        "/products/ridgeline-stripe-pillow.html": "pv-38703d040557d09c"
+      }
+    },
+    {
+      "name": "paraphrase-copy",
+      "file": "edits/paraphrase-copy.edit.js",
+      "kind": "neutral",
+      "expected": "none",
+      "role": "4c-neutral",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:702d030bd72e64e5d8d62533db953f4039a01627eb44d3e63040fb4980f585d3",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-e16e9def43cc50e1",
+        "/products/fern-study-print.html": "pv-a5f0b059252a8632",
+        "/products/fieldstone-flatweave-rug.html": "pv-216b0f5469af5c1c",
+        "/products/harbor-lines-print.html": "pv-82d864fc936bba8e",
+        "/products/hearth-stoneware-mug.html": "pv-f1128e5aab00c432",
+        "/products/marlow-wool-throw.html": "pv-b52a894b08d0fca7",
+        "/products/oatfield-linen-pillow.html": "pv-5173c6edb48da247",
+        "/products/ridgeline-stripe-pillow.html": "pv-b3284f5d17edc28f"
+      }
+    },
+    {
+      "name": "reorder-footer",
+      "file": "edits/reorder-footer.edit.js",
+      "kind": "neutral",
+      "expected": "none",
+      "role": "4c-neutral",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:3e95393bc90d55daa91726d4ccb92878286673073f17a8d3444e415f79e0b4a2",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-77eefbc89039361a",
+        "/products/fern-study-print.html": "pv-544b6073456dbb6e",
+        "/products/fieldstone-flatweave-rug.html": "pv-87b03596683286e0",
+        "/products/harbor-lines-print.html": "pv-9ef37772f9e51fb0",
+        "/products/hearth-stoneware-mug.html": "pv-052af027bd171ca6",
+        "/products/marlow-wool-throw.html": "pv-d9ce2f8a3ef79c4d",
+        "/products/oatfield-linen-pillow.html": "pv-a69855fa69d2b485",
+        "/products/ridgeline-stripe-pillow.html": "pv-bca1b0d788d25460"
+      },
+      "note": "changed_ids is empty (element ids ignore order) and the change is only visible with the footer in view: see docs/edits.md"
+    },
+    {
+      "name": "rename-classes",
+      "file": "edits/rename-classes.edit.js",
+      "kind": "neutral",
+      "expected": "none",
+      "role": "4c-neutral",
+      "pages": [
+        "/products/dune-gradient-print.html",
+        "/products/fern-study-print.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/harbor-lines-print.html",
+        "/products/hearth-stoneware-mug.html",
+        "/products/marlow-wool-throw.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html"
+      ],
+      "edit_sha256": "sha256:b67da96f2d4797569fedaaeeb15b64ef2ebda1d2a367cc114185965606555b5e",
+      "page_hashes": {
+        "/products/dune-gradient-print.html": "pv-6b2f642d6fc88972",
+        "/products/fern-study-print.html": "pv-6cae0983854d9e27",
+        "/products/fieldstone-flatweave-rug.html": "pv-89154e830fec772f",
+        "/products/harbor-lines-print.html": "pv-e84bd90feb225c5b",
+        "/products/hearth-stoneware-mug.html": "pv-de03aa2be048cfe7",
+        "/products/marlow-wool-throw.html": "pv-0dcdb4f094b7c353",
+        "/products/oatfield-linen-pillow.html": "pv-57191657a58e43fb",
+        "/products/ridgeline-stripe-pillow.html": "pv-e13c353cf70b407a"
+      },
+      "note": "expected to leave the reader's output unchanged: reported as a pipeline check (nobody is exposed)"
+    }
+  ]
+}
