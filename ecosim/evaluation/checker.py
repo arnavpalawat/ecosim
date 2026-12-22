@@ -159,8 +159,9 @@ class CheckerClient(Client):
         super().__init__(*a, **kw)
         self.extra_body = dict(extra_body or {})
 
-    def _post(self, body: dict, deadline: float | None = None):
-        return super()._post({**body, **self.extra_body}, deadline)
+    def _post(self, body: dict, *args, **kwargs):
+        # pass the base client's other arguments through unchanged, so a signature change there can't break this
+        return super()._post({**body, **self.extra_body}, *args, **kwargs)
 
 
 # ----------------------------------------------------------------------------------------------------- results
