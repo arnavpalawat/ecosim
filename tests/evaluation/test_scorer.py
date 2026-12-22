@@ -32,8 +32,8 @@ def crowd(rates_a, rates_b, n, edit=None, seed=0, discordant_only=False):
     for kind, cnt in (("11", n11), ("10", n10), ("01", n01), ("00", n - n11 - n10 - n01)):
         for _ in range(cnt):
             pid = f"{edit or 'x'}-p{i}"
-            out.append(rec(pid, i, "A", None, first=kind[0] == "1"))
-            out.append(rec(pid, i, "B", edit, first=kind[1] == "1", exposed_at=3))
+            out.append(rec(pid, i, "A", None, first=kind[0] == "1", atc=kind[0] == "1"))
+            out.append(rec(pid, i, "B", edit, first=kind[1] == "1", atc=kind[1] == "1", exposed_at=3))
             i += 1
     return out
 
@@ -161,7 +161,7 @@ def test_endings_flag_threshold_and_coherence():
 
 def _ok_results():
     aa = sc.aa_null_symmetry(crowd((50, 5, 5), None, 100), "A", "B", n_boot=50)
-    mech = sc.defect_test(crowd((60, 40, 0), None, 150, edit="remove-add-to-cart"), "remove-add-to-cart", n_boot=50)
+    mech = sc.mechanical_check(crowd((60, 40, 0), None, 150, edit="remove-add-to-cart"), "remove-add-to-cart", n_boot=50)
     d = (crowd((60, 30, 5), None, 200, edit="hide-price") + crowd((60, 30, 5), None, 200, edit="vague-cta")
          + crowd((60, 8, 8), None, 200, edit="pricing-below-fold"))
     inv = (crowd((60, 3, 3), None, 300, edit="paraphrase-copy") + crowd((60, 3, 3), None, 300, edit="reorder-footer")
@@ -185,7 +185,7 @@ def test_go_all_pass_then_each_criterion_fails():
     r["aa"] = sc.aa_null_symmetry(crowd((50, 30, 2), None, 100), "A", "B", n_boot=50)
     assert not sc.go_no_go(r).criteria[0].passed
     r = dict(base)
-    r["mechanical"] = sc.defect_test(crowd((60, 2, 2), None, 100, edit="m"), "m", n_boot=50)
+    r["mechanical"] = sc.mechanical_check(crowd((60, 2, 2), None, 100, edit="m"), "m", n_boot=50)
     assert not sc.go_no_go(r).criteria[1].passed
     # hide-price not among the passes
     d = (crowd((60, 8, 8), None, 200, edit="hide-price") + crowd((60, 30, 5), None, 200, edit="vague-cta")
@@ -372,3 +372,30 @@ def test_score_scopes_by_crowd_lists_missing_edits_and_prints_pairing():
     assert any("vague-cta" in x for x in rep.not_run) and rep.sample_sizes == ss
     md = sc.render_markdown(rep, commit="c")
     assert "## Not run" in md and "Pairing:" in md and "personas only on A" in md
+
+
+def test_mechanical_check_is_scored_on_add_to_cart_not_first_step():
+    """A6: removing the button moves add-to-cart, while first step (selects, checkout controls) stays put."""
+    recs = []
+    for i in range(100):
+        a_atc = i < 50
+        recs.append(rec(f"m{i}", i, "A", None, first=True, atc=a_atc))
+        recs.append(rec(f"m{i}", i, "B", "remove-add-to-cart", first=True, atc=False, exposed_at=3))
+    m = sc.mechanical_check(recs, "remove-add-to-cart", n_boot=50)
+    assert m.passed and m.outcome == "add_to_cart" and m.effect.outcome == "add_to_cart"
+    assert m.effect.rate_a == 0.5 and m.effect.rate_b == 0.0 and "add-to-cart rate fell" in m.verdict
+    assert "first-step outcome" in m.outcome_why and m.expected.startswith("add-to-cart")
+    # the old scoring on first step could not pass this
+    assert not sc.defect_test(recs, "remove-add-to-cart", n_boot=50).passed
+    md = sc.render_markdown(sc.Report(funnels={}, results={"mechanical": m}), commit="c")
+    assert "Outcome used: **add_to_cart**" in md and "add-to-cart rate 50.0% to 0.0%" in md
+    go = sc.go_no_go({"mechanical": m}).criteria[1]
+    assert go.passed and "scored on add_to_cart" in go.reason
+
+
+def test_mechanical_check_fails_when_add_to_cart_does_not_fall():
+    recs = []
+    for i in range(100):
+        recs.append(rec(f"m{i}", i, "A", None, first=True, atc=True))
+        recs.append(rec(f"m{i}", i, "B", "remove-add-to-cart", first=False, atc=True, exposed_at=3))
+    assert not sc.mechanical_check(recs, "remove-add-to-cart", n_boot=50).passed

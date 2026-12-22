@@ -591,13 +591,25 @@ class DefectResult:
     incomplete: bool = False         # fewer pairs than required: never interpreted, never a pass
     underpowered: bool = False       # the pair cap bound the sample size
     sample_size: Optional[dict] = None
+    outcome: str = "first_step"      # the outcome this test was scored on (A6: the mechanical check uses add_to_cart)
+    outcome_why: str = ""            # why that outcome, printed in the report
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
+OUTCOME_WORDS = {"first_step": "first-step", "add_to_cart": "add-to-cart"}
+MECHANICAL_OUTCOME = "add_to_cart"
+MECHANICAL_PAIRS = 100           # A6: fixed
+MECHANICAL_WHY = ("A6: scored on the add-to-cart rate because `remove-add-to-cart` removes only that button; the "
+                  "first-step outcome also counts option selects and checkout controls, which remain, so it cannot "
+                  "move by construction. One-sided, expected down, alpha 0.05, a fixed 100 pairs, outside the Holm "
+                  "family.")
+
+
 def _defect(ps: PairSet, edit: Optional[str], threshold: Optional[float], passed: bool, e: Effect, p: float,
-            ss: Optional["SampleSize"] = None) -> DefectResult:
+            ss: Optional["SampleSize"] = None, outcome: str = "first_step", outcome_why: str = "") -> DefectResult:
+    word = OUTCOME_WORDS[outcome]
     req, under = _required(ss), bool(ss and ss.underpowered)
     incomplete = ps.n_matched < req           # pairs RUN (errored ones included), not pairs scored
     direction = e.diff is not None and e.diff < 0
@@ -606,18 +618,20 @@ def _defect(ps: PairSet, edit: Optional[str], threshold: Optional[float], passed
     elif incomplete:
         v, passed = f"incomplete ({ps.n_matched} of {req} required pairs run): not interpreted", False
     elif passed:
-        v = "pass: first-step rate fell significantly"
+        v = f"pass: {word} rate fell significantly"
     elif e.diff is not None and e.diff > 0 and e.p_b_higher <= 0.05:
         v = "fail: rate moved the WRONG way (higher on the edited page)"
     else:
         v = "fail: no significant fall"
+    if outcome_why:
+        v += f" [outcome: {outcome}; {outcome_why}]"
     if under and not ps.unusable and not incomplete and not passed:
         v += (f"; underpowered: the pair cap ({ss.cap}) bound the sample size (the formula wanted {ss.inflated_n}), "
               "so a real fall may have been missed")
     return DefectResult(edit=edit, n=ps.n, effect=e, p_value=p, threshold=threshold, passed=passed, verdict=v,
-                        direction_ok=direction, expected="first-step rate down (B lower)", pairing=ps.counts(),
+                        direction_ok=direction, expected=f"{word} rate down (B lower)", pairing=ps.counts(),
                         required_n=req, incomplete=incomplete, underpowered=under,
-                        sample_size=ss.to_dict() if ss else None)
+                        sample_size=ss.to_dict() if ss else None, outcome=outcome, outcome_why=outcome_why)
 
 
 def defect_test(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", *,
@@ -632,9 +646,19 @@ def defect_test(records: Iterable[dict], edit: str, a: Selector = "A", b: Select
     return _defect(ps, edit, 0.05, ps.n > 0 and e.p_b_lower <= 0.05, e, e.p_b_lower, sample_size)
 
 
-def mechanical_check(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", **kw) -> DefectResult:
-    """§4b mechanical check (plumbing only; must pass; reported separately; a fixed 100 pairs)."""
-    return defect_test(records, edit, a, b, **kw)
+def mechanical_check(records: Iterable[dict], edit: str, a: Selector = "A", b: Selector = "B", *,
+                     match: str = "persona_seed", n_boot: int = 10000, seed: int = 0,
+                     sample_size: Optional["SampleSize"] = None) -> DefectResult:
+    """§4b mechanical check (plumbing only; must pass; reported separately; a fixed 100 pairs), amendment A6: scored on
+    the ADD-TO-CART rate, one-sided (B lower), alpha 0.05, outside the Holm family. ``remove-add-to-cart`` removes
+    only the Add to cart button, so the first-step outcome (which also counts option selects and checkout controls)
+    cannot fall by construction. ``sample_size`` is accepted for call compatibility and ignored: the count is fixed."""
+    if not edit:
+        raise ValueError("mechanical_check needs an explicit edit name")
+    ps = pairs(records, a, b, MECHANICAL_OUTCOME, edit=edit, match=match)
+    e = effect(ps.pairs, MECHANICAL_OUTCOME, 0.95, n_boot, seed)
+    return _defect(ps, edit, 0.05, ps.n > 0 and e.p_b_lower <= 0.05, e, e.p_b_lower, None,
+                   MECHANICAL_OUTCOME, MECHANICAL_WHY)
 
 
 @dataclass
@@ -934,7 +958,8 @@ def go_no_go(results: dict, *, warning_explained: bool = False) -> GoReport:
         cs.append(Criterion(2, "mechanical check passes", False, "not run"))
     else:
         cs.append(Criterion(2, "mechanical check passes", bool(me.passed),
-                            f"one-sided p = {me.p_value:.4f} at threshold {me.threshold:g}, n = {me.n}: {me.verdict}"))
+                            f"scored on {me.outcome}; one-sided p = {me.p_value:.4f} at threshold {me.threshold:g}, "
+                            f"n = {me.n}: {me.verdict}"))
 
     df = results.get("defects")
     if df is None:
@@ -1133,7 +1158,7 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
               _pairing_line(d.pairing), ""]
 
     def eff_line(e: Effect) -> str:
-        return (f"{e.n} pairs; first-step rate {_pct(e.rate_a)} to {_pct(e.rate_b)} ({_pts(e.diff)}, "
+        return (f"{e.n} pairs; {OUTCOME_WORDS.get(e.outcome, e.outcome)} rate {_pct(e.rate_a)} to {_pct(e.rate_b)} ({_pts(e.diff)}, "
                 f"{_int_ci(e.ci)}; {e.ci_label}); {e.n10} fell, {e.n01} rose, discordance {_pct(e.discordance)}")
 
     if "mechanical" in R or "defects" in R:
@@ -1141,7 +1166,8 @@ def render_markdown(report: Report, *, commit: str, title: str = "Test 2 results
         if "mechanical" in R:
             m = R["mechanical"]
             L += [f"- Mechanical check (remove Add to cart; plumbing only): **{m.verdict}**. {eff_line(m.effect)}; "
-                  f"one-sided p = {_p(m.p_value)}.", _pairing_line(m.pairing)]
+                  f"one-sided p = {_p(m.p_value)}.", f"  - Outcome used: **{m.outcome}**. {m.outcome_why}",
+                  _pairing_line(m.pairing)]
         if "defects" in R:
             for e, d in R["defects"].results.items():
                 lvl = (f"against the Holm level {d.threshold:.4f}" if d.threshold is not None
