@@ -56,15 +56,17 @@ _SYSTEM_LINES = [
     "- You can only act on elements that are listed on the page. Each section starts with a line like "
     "\"--- [s-1a2b3c4d] Title [below]\". A section marked [below] or [above] is not on screen yet: use scroll_to "
     "with the id in square brackets on that line to bring it into view.",
-    "- Don't scroll back to a section you have already looked at unless you need to use something in it. Once "
-    "you've seen what this person would want to see, make the decision they would make: choose options and add to "
-    "cart, look at something else, or leave.",
+    "- What is on screen (sections marked [in view]) has already been read: record what was found as beliefs and "
+    "plan what comes after. Don't scroll back to a section you have already looked at unless you need to use "
+    "something in it, and don't repeat an action that changed nothing. Once you've seen what this person would want "
+    "to see, make the decision they would make: choose options and add to cart, look at something else, or leave.",
     "- Never enter personal or payment details.",
     "- The state comes first. The stage is where the person is: explore, evaluate, compare, decide or confirm. "
     "Beliefs are short judgements about things on the page, each with the evidence for it. Doubts are what they are "
     "unsure about. The intention says what they are about to do and why. Then give the action.",
     "- Update the state every turn: record what you just learned as beliefs with their evidence, drop doubts that "
-    "are now answered, and write a new intention. Don't repeat an intention you've already carried out.",
+    "are now answered, and write a new intention: what they do next, having read what is on screen. "
+    "Don't repeat an intention you've already carried out.",
     "- Return only the JSON object, with no other text.",
 ]
 
@@ -230,6 +232,19 @@ def render_history(history) -> str:
 # --------------------------------------------------------------------------- what has been looked at
 
 
+STALLED_AFTER = 3   # view-only actions in a row before the seen block says so
+
+
+def _view_only_run(history) -> int:
+    """How many of the most recent actions, in a row, only changed the view: ``scroll_to`` or ``read``."""
+    n = 0
+    for h in reversed(list(history or [])):
+        if h.action.type not in ("scroll_to", "read") or h.navigated:
+            break
+        n += 1
+    return n
+
+
 class SeenTracker:
     """What the shopper has had in view, per page, and which pages they have visited. Pure bookkeeping.
 
@@ -253,8 +268,9 @@ class SeenTracker:
     def seen_ids(self, url: str) -> frozenset:
         return frozenset(self._seen.get(url, ()))
 
-    def render(self, obs) -> str:
-        """The block for ``obs``'s page ('' when there is nothing to say, e.g. static mode)."""
+    def render(self, obs, history=None) -> str:
+        """The block for ``obs``'s page ('' when there is nothing to say, e.g. static mode). With ``history``, a
+        line is added when the last ``STALLED_AFTER`` or more actions were all ``scroll_to`` or ``read``."""
         if getattr(obs, "mode", None) != "layout":
             return ""
         seen = self._seen.get(obs.url, set())
@@ -271,6 +287,12 @@ class SeenTracker:
             lines.append("On this page you have already looked at: " + "; ".join(looked) + ".")
         if not_yet:
             lines.append("Not yet looked at: " + "; ".join(not_yet) + ".")
+        elif looked:
+            lines.append("You have looked at every section of this page.")
+        stalled = _view_only_run(history)
+        if stalled >= STALLED_AFTER:
+            lines.append(f"Your last {stalled} actions only moved around this page or re-read it; nothing else has "
+                         "happened.")
         pages = [_one_line(t) for u, t in self._titles.items() if u != obs.url] + ["this page"]
         lines.append("Pages visited: " + "; ".join(pages) + ".")
         return "\n".join(lines)
@@ -293,7 +315,7 @@ def build_messages(obs, persona, history, prev_state, *, variant: str = "full", 
         blocks.append(render_persona(persona))
     blocks.append(render_history(history))
     if seen is not None:
-        block = seen.render(obs)
+        block = seen.render(obs, history)
         if block:
             blocks.append(block)
     blocks += [prev, INSTRUCTION]
