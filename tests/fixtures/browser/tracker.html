@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>tracker</title>
+<script src="https://example.net/analytics.js"></script></head>
+<body><h1>Store with trackers</h1>
+<img src="https://example.org/pixel.gif" alt="">
+<img src="/local.gif" alt="">
+<script>
+fetch("https://example.com/track", {method: "POST", body: "{}"}).catch(() => {});
+fetch("/api/cart.json").catch(() => {});
+fetch("OUTSIDE/ping").catch(() => {});
+try { new WebSocket("wss://example.com/socket"); } catch (e) {}
+try { new WebSocket("WSOUTSIDE"); } catch (e) {}
+</script></body></html>

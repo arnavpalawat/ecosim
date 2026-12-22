@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><title>random</title>
+<style>.spin{animation:s 1s infinite;transition:all 1s}@keyframes s{to{transform:rotate(1turn)}}</style></head>
+<body><h1>Nondeterminism probe</h1><div class="spin" id="spin">spin</div><ul id="out"></ul>
+<script>
+const out = document.getElementById("out");
+const add = (k, v) => { const li = document.createElement("li"); li.id = k; li.textContent = k + "=" + v; out.appendChild(li); };
+add("random", Math.random());
+add("random2", Math.random());
+add("now", Date.now());
+add("date", new Date().toISOString());
+add("uuid", crypto.randomUUID());
+add("anim", getComputedStyle(document.getElementById("spin")).animationName);
+add("lang", navigator.language);
+add("tz", Intl.DateTimeFormat().resolvedOptions().timeZone);
+add("viewport", innerWidth + "x" + innerHeight);
+add("reduced", matchMedia("(prefers-reduced-motion: reduce)").matches);
+</script></body></html>
