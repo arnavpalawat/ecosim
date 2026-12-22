@@ -65,7 +65,7 @@ from ecosim.infrastructure.spend import BudgetExceeded, Prices
 from ecosim.profile.profile_sampler import Persona
 
 __all__ = ["choose_sample", "check_steps", "check_outcomes", "agreement_report", "render_markdown", "check",
-           "cohens_kappa", "CheckerClient", "SessionStepCheck", "StepCheck", "OutcomeCheck", "DESCRIPTIVE_LABEL"]
+           "cohens_kappa", "CheckerClient", "checker_client_from_env", "SessionStepCheck", "StepCheck", "OutcomeCheck", "DESCRIPTIVE_LABEL"]
 
 DESCRIPTIVE_LABEL = ("Descriptive only (pre-registration section 5): the checker tier reports agreement between the "
                      "crowd model and a stronger model. It cannot override the go/no-go.")
@@ -602,3 +602,12 @@ async def check(store, records, *, llm, frac: float = 0.10, mode: str = "steps",
         oc = await check_outcomes(store, sample, llm=llm, model=checker_model, prompt_commit=prompt_commit,
                                   edits=edits, meter=meter, allocation=allocation, **kw)
     return agreement_report(sc, oc, checker_model=checker_model, crowd_model=crowd_model, sample_info=info, seed=seed)
+
+
+def checker_client_from_env(*, thinking: bool = False, **kw) -> CheckerClient:
+    """A ``CheckerClient`` for the Qwen4 server (``ECOSIM_LLM_*`` environment). ``thinking=False`` asks for no
+    reasoning via ``chat_template_kwargs.enable_thinking = false``. Verify on the first response that no reasoning
+    came back and that the cost per step matches docs/checker.md: Qwen4's own docs name two spellings
+    (``enable_thinking`` and ``reasoning_effort``), see that file."""
+    extra = {} if thinking else {"chat_template_kwargs": {"enable_thinking": False}}
+    return CheckerClient(extra_body=extra, **kw)
