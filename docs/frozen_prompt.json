@@ -1,0 +1,64 @@
+{
+  "commit": "ad8245cdb0a086b25f4b269274cafe28751a0757",
+  "content_hash": "a1618a083346c40355ed051dfdcd882c488e807bb170f1e1c59a415139a2f902",
+  "files": {
+    "ecosim/cognition/mental_state.py": "9d479b32d4f87d300fef62d103213b1e42fa3cbaa7f9ab4d023d5a34dbb2583f",
+    "ecosim/cognition/prompts.py": "d31aaa0755c06e59548c798262a4186eaf33b034f75398ae23498ce773cd0b28",
+    "ecosim/config/action_config.py": "8fe3155b87617722177781de6e8d7e97b66d01d9b0368b004c27776bb6f6e209",
+    "ecosim/policy/llm_policy.py": "ae6c8f490bdb45c3732b0adb5f9d333abb740dae4d3f1faf84c6a6e60ea76141",
+    "ecosim/profile/opera_actions.py": "521927e1b8f174fcb1c85edd8364f2b2c7ab10293639bdcbfc6ee13291b0be7c",
+    "ecosim/profile/opera_adapter.py": "34e7ae81f78012b9696cb362124645a82dac17ccaf6ea8b6a6e2bb58dcd9c532",
+    "ecosim/profile/priors/age_bands.json": "d3a3c1474e5e1ed42eeba3e248f0b176198c9fd68086eb365d7cc2f5522ee708",
+    "ecosim/profile/priors/big_five.json": "8f51a36fd33e3fd1a55447b7118222110c21ad90e751019aa3550dae616d7c2b",
+    "ecosim/profile/priors/income_by_age.json": "ac24c26826123aa15d3d87978baace5e0711c5f39b089e3a25a7adcbaa6254d5",
+    "ecosim/profile/priors/regions.json": "54ef37fa3dc140d8fb91f2345eb0e0a0f12187a51082f9aaea6039b695dbe3b8",
+    "ecosim/profile/priors/shopping_frequency.json": "07f986b4f7fbd3013c10a71e4f429ae96926fc0ab73ff36c0792b1ee6788aeab",
+    "ecosim/profile/profile_sampler.py": "b4c28e07705d9babef561bbb0066efa90c2f687763971f466e49179ece3c880e",
+    "ecosim/world/page_reader.py": "7834eba8eeb1474aad60f466c7d61ed04d8f561c9b39b0e145b402f7637abdb9",
+    "stores/tamsin-hollow/goals.json": "dcf9676b4b025e4be0273284b6c302526f7429c138fae7769162198fe231164f"
+  },
+  "settings": {
+    "ecosim/evaluation/opera_replay.py::DECODE_SEED": 20261222,
+    "ecosim/evaluation/opera_replay.py::MAX_TOKENS": 700,
+    "ecosim/evaluation/opera_replay.py::PROMPT_VARIANT": "control",
+    "ecosim/evaluation/test2.py::PERSONA_SEED": 20261222,
+    "ecosim/profile/opera_adapter.py::CAP_TOKENS": 8000,
+    "ecosim/simulation/baseline.py::SESSION_KEYS": [
+      "entry_path",
+      "max_steps",
+      "max_tokens",
+      "temperature"
+    ],
+    "ecosim/simulation/baseline.py::_DEFAULT_SESSION": {
+      "entry_path": "/index.html",
+      "max_steps": 20,
+      "max_tokens": 700,
+      "temperature": 0.7
+    },
+    "model_settings": {
+      "qwen3-8b": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    }
+  },
+  "symbols": {
+    "ecosim/evaluation/opera_replay.py::Prepared": "238b0c3fe6f3f16b600b924ba32c95a70d7b51222278c6158b50847b46e4c7a1",
+    "ecosim/evaluation/opera_replay.py::_persona": "f49a6edefbc8250bf376d9b95b9978cdd77bbb4f49e9397c547880260fe25fe8",
+    "ecosim/evaluation/opera_replay.py::_prompt_history": "531c5631c52d5cd8ccb8d695fb9dc4feb6c3c90dd90cedbfd79487e390a802b0",
+    "ecosim/evaluation/opera_replay.py::call_step": "56c7bc99363d521c9f0646fc9bcb79965d34701c126deee2e53ef78ed4de7e92",
+    "ecosim/evaluation/opera_replay.py::prepare_session": "28bcca27c47e49341300a7bf0412a0be97738a30e9e853a78d6addcda8253b8c",
+    "ecosim/evaluation/opera_replay.py::prepare_step": "99ded09bdc8b78272e6a21b1430fc16376d518df71c997767ef1583960a603a2",
+    "ecosim/evaluation/opera_replay.py::replay_step": "740837afd60a207f18851ebc99b55c7e8b6dee544b89cb72727c4386849b06eb",
+    "ecosim/infrastructure/llm_client.py::Client._post": "9692053a09994399535cc4b4ae8933bfe09de9ae759ade191d03411c3aa9d403",
+    "ecosim/infrastructure/llm_client.py::Client.complete": "569144e8e044f3c80e7ada7299cb63a4481cc28dc03dbcf81ff2f93d1a7f2ffa",
+    "ecosim/infrastructure/llm_client.py::Config": "4f3deac0e5fe18fe9305f78da786e75d63242ea1a12294eaee04479bcb502de2",
+    "ecosim/infrastructure/llm_client.py::_TYPES": "1224392bc92799969c636a5e8b085ef96f1d93130dfcc70c7654a2f8bc25ea94",
+    "ecosim/infrastructure/llm_client.py::stable_hash": "7505fde9ff700f5db2025e0ac9673572d55695f53244fcec723dbab74a8f4f35",
+    "ecosim/infrastructure/llm_client.py::validate": "4e603bbae35a1f37bed9b75fd7b507d393bdb349dfcd078629b86604978a91d6",
+    "ecosim/simulation/baseline.py::_history_item": "baac37fdbdb06167fa25492116770aa25ba714851c0de30fe266052f5670311d",
+    "ecosim/world/transitions.py::can_go_back": "bba4337067e1c870a18a660393a681af00bc52126f3451949bc076e91579474e"
+  },
+  "time": "2026-12-22T23:30:12Z"
+}

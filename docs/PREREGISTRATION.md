@@ -430,6 +430,8 @@ a Test 1 result*). No model has seen a test user's step.
 - **The freeze** is `docs/frozen_prompt.json`, written by `tools/freeze_prompt.py` at the commit that adds this
   amendment. It covers the files, functions and settings that decide what a model is shown and may answer, on both
   the live-session and the replay path. Test 1 runs refuse to start if anything in it has drifted.
+- **Prompt freeze (2026-12-22):** prompt and settings frozen at commit `ad8245cdb0a086b25f4b269274cafe28751a0757`, content hash
+  `a1618a083346c40355ed051dfdcd882c488e807bb170f1e1c59a415139a2f902`; `tools/freeze_prompt.py verify` checks it. Test 1's `--prompt-commit` is that commit.
 - **Known at the freeze:** free-running shoppers on the mock store still loop on scrolling in half or more of
   sessions (`results/dev/shopper-memory.md`). Test 1 does not use free-running sessions. Any change to the page
   reader or the shopper prompt made to fix that before Test 2 needs a new freeze and a new amendment, and Test 2
