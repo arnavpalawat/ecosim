@@ -131,4 +131,12 @@ out, never guessed.
   `SeenTracker` (§3 item 4a) and the three system-text rules in §4. The policy keeps one tracker per session and, on a
   fork, `find_fork` fills it while replaying the prefix (`resume_from["seen"]`).
 
+- **2026-12-22 (prompt variants, before the Test 1 freeze):** `build_messages(..., prompt_variant=)` picks one of
+  `PROMPT_VARIANTS`: `control` (the default: everything above, byte for byte), `static_page` (four system lines
+  rewritten for a page shown whole with no carried state), `action_guide` (one added system line that says what each
+  action type does), `scroll_runs` ("So far" shows two or more scrolls in a row as one line with a count and the
+  distance, from `HistoryItem.scroll_px`), `replay` (all three). They are candidates for the OPeRA replay prompt
+  only; the live session never passes the parameter. `system_text(variant, prompt_variant)` returns the system
+  message of a combination. Protocol and selection rule: `docs/prompt-dev.md`.
+
 Out of scope for 2.3: calling the model, retries, the session loop (2.5), log format (2.4), OPeRA history mapping (5.2).
