@@ -5,7 +5,8 @@ Then open http://localhost:<port>/
 
 The viewer's own files come from ecosim/viz/static/. Everything else (sessions.jsonl, pages.json,
 screenshots) is served from --data, which defaults to the mock data in docs/visualizer-mockup/.
-Binds to 127.0.0.1 only. Paths outside --data can't be reached (http.server normalises them).
+Binds to 127.0.0.1 only. Paths outside --data can't be reached: http.server normalises them and
+translate_path refuses anything whose resolved location (symlinks followed) leaves --data.
 """
 
 from __future__ import annotations
@@ -39,6 +40,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".jsonl": "text/plain; charset=utf-8",
         ".js": "text/javascript; charset=utf-8",
     }
+
+    def translate_path(self, path: str) -> str:
+        p = super().translate_path(path)
+        root = Path(self.directory).resolve()
+        try:
+            inside = Path(p).resolve().is_relative_to(root)
+        except (OSError, RuntimeError):
+            inside = False
+        return p if inside else str(root / ".outside-data-not-found")
 
     def _send(self, body: bytes, ctype: str) -> None:
         self.send_response(200)
