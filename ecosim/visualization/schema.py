@@ -20,6 +20,7 @@ TRAITS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neu
 PERSONA_STR = ("age_band", "income_band", "region", "shopping_frequency")
 PERSONA_UNIT = ("price_sensitivity", "patience")
 EPS = 1e-6
+PX_TOL = 1.0  # page px: measured layouts round edges (1.3 reader: adjacent sections can share 1 px)
 
 
 def _num(x) -> bool:
@@ -258,9 +259,9 @@ def _page_problems(v: str, pg) -> list[str]:
             if prev_y is not None and y < prev_y - EPS:
                 out.append(f"{sw}: out of order (y {y} < previous y {prev_y})")
             prev_y = y
-            while open_ends and open_ends[-1] <= y + EPS:
+            while open_ends and open_ends[-1] <= y + PX_TOL:
                 open_ends.pop()
-            if open_ends and y + h > open_ends[-1] + EPS:
+            if open_ends and y + h > open_ends[-1] + PX_TOL:
                 out.append(f"{sw}: partially overlaps the section it starts in (ends at {y + h}, "
                            f"enclosing section ends at {open_ends[-1]})")
             open_ends.append(y + h)
@@ -291,7 +292,7 @@ def _page_problems(v: str, pg) -> list[str]:
                 b = e["box"]
                 if not (isinstance(b, dict) and all(_num(b.get(k)) for k in ("x", "y", "w", "h"))):
                     out.append(f"{ew}: box must be an object with numeric x, y, w, h")
-    if height is not None and max_end is not None and max_end > height + EPS:
+    if height is not None and max_end is not None and max_end > height + PX_TOL:
         out.append(f"{w}: a section ends at {max_end}, past page height {height}")
     return out
 
