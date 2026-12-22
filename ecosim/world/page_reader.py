@@ -52,6 +52,12 @@ page (right of the viewport width, above page y=0, or, an addition to the spec, 
 ``left:-999px`` skip links). Text nodes are additionally dropped when their own rendered box is empty or
 off-page (catches ``text-indent:-9999px``). "Page width" is the viewport width.
 
+Covered controls (docs/reader.md section 8): an interactive element is not emitted when a click at the centre of
+its box would land on something else (``covered`` in the JS walk: ``elementFromPoint``, with the element, its
+descendants, its ancestors and its own label counting as itself). A fixed layer covers a control only if it also
+covers the middle of the viewport (a modal's backdrop does, a sticky bar does not); a control scrolled out of
+sight inside a scrollable box is not judged. Prose is never dropped for being covered.
+
 Size classes (``Element.size``), from the box (w x h px) and computed font size (px)
 -------------------------------------------------------------------------------------
 small  if min(w, h) < 16, or area < 600, or font < 12
@@ -431,6 +437,39 @@ _JS = r"""
   // so that browser default is not flagged. An author-set colour on a disabled control is still measured.
   const uaDisabled = (cs) => { const c = parseColor(cs.color); return c[0] === 16 && c[1] === 16 && c[2] === 16 && Math.abs(c[3] - 0.3) < 0.01; };
 
+  // Covered: would a click on the control land on something else? Hit-test the centre of its box, as a click does.
+  // The control itself, anything inside it, an ancestor (an inline link wrapped over two lines has its box centre
+  // in the paragraph) and its own <label> all count as the control. Scrolling can move a control clear of a FIXED
+  // layer (a sticky header), and the executor scrolls a control into place before acting, so a control that is off
+  // screen or under a fixed layer is covered only if the middle of the viewport, where it would be scrolled to, is
+  // under a fixed layer too (a modal's backdrop). A control scrolled out of sight inside a scrollable box is not
+  // judged (a person can scroll the box).
+  const related = (top, el) => top === el || el.contains(top) || top.contains(el) ||
+    (!!el.labels && Array.prototype.some.call(el.labels, (l) => l.contains(top)));
+  const blockerAt = (el, x, y) => { const top = document.elementFromPoint(x, y); return top && !related(top, el) ? top : null; };
+  function scrolledOut(el, x, y) {
+    for (let p = parentOf(el); p && p.localName !== 'body' && p.localName !== 'html'; p = parentOf(p)) {
+      const cs = style(p);
+      if (/auto|scroll/.test(cs.overflowX + ' ' + cs.overflowY)) {
+        const r = p.getBoundingClientRect();
+        if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return true;
+      }
+    }
+    return false;
+  }
+  function covered(el, r) {
+    if (!r) return false;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (scrolledOut(el, cx, cy)) return false;
+    if (cx >= 0 && cx < vw && cy >= 0 && cy < vh) {
+      const b = blockerAt(el, cx, cy);
+      if (!b) return false;
+      if (!fixedCtx(b) || fixedCtx(el)) return true;
+    } else if (fixedCtx(el)) return false;
+    const b = blockerAt(el, Math.min(Math.max(cx, 0), vw - 1), vh / 2);
+    return !!b && fixedCtx(b);
+  }
+
   let depth = 0, curLabel = -1;
 
   function control(el, role, c) {
@@ -471,7 +510,7 @@ _JS = r"""
       if (c === 0) {
         const r = rects.get(el), t = el.localName;
         const tiny = (t === 'input' || t === 'select' || t === 'textarea' || t === 'button') && r && (r.width < 4 || r.height < 4);
-        if (!tiny && ((role !== 'link' && role !== 'button') || inkOk(el))) control(el, role, c);
+        if (!tiny && ((role !== 'link' && role !== 'button') || inkOk(el)) && !covered(el, r)) control(el, role, c);
       }
       return;
     }

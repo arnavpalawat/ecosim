@@ -44,15 +44,17 @@ def shopper(page: Page, *, qty_first=None):
     if p == "/collections/wall-art.html":
         return act(type="click", target=page.find("link", href="/products/dune-gradient-print.html")[0])
     if p == "/products/dune-gradient-print.html":
+        # the cart drawer is open after Add to cart: its backdrop covers the page, so the reader lists only the
+        # drawer's own controls (the option selects and Add to cart are not offered while it is open)
+        if page.find("link", "View cart")[0] is not None:
+            return act(type="click", target=page.find("link", "View cart")[0])
         i, v = page.find("select", "Size")
         if v != "12 x 16 in":
             return act(type="select_option", target=i, value="12 x 16 in")
         i, v = page.find("select", "Material")
         if v != "Canvas":
             return act(type="select_option", target=i, value="Canvas")
-        if page.find("link", "View cart")[0] is None:
-            return act(type="click", target=page.find("button", "Add to cart")[0])
-        return act(type="click", target=page.find("link", "View cart")[0])
+        return act(type="click", target=page.find("button", "Add to cart")[0])
     if p == "/cart.html":
         for i, r, n, v, h in page.els:
             if r in ("link", "button") and "checkout" in n.lower():

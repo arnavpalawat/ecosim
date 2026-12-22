@@ -118,4 +118,14 @@ On the mock store (`stores/tamsin-hollow`), through the real browser:
   is legal for every section in static mode; layout mode is unchanged (only sections not in view). `validate`,
   `legal_actions` and `action_schema` share the one predicate (`_scroll_ok`).
 
+- **Blocked clicks fail fast (2026-12-22, Test 2 rehearsal finding 1):** before a `click`, the executor scrolls the
+  target into view and hit-tests the centre of its box (the reader's test, `docs/reader.md` section 8). If the click
+  would land on something else, it brings the target to the middle of the viewport (clear of a sticky bar) and looks
+  again. If it is still covered, **nothing is clicked** and the step returns at once with
+  `StepInfo.error = "blocked: the click would land on <tag>, which covers the target; nothing was clicked"`
+  (`transitions.BLOCKED` is the prefix; only the tag name is reported, never an id or a class). Before this a covered
+  click retried inside Playwright until the 5 s action timeout and was logged as a generic timeout. The reader no
+  longer lists covered controls, so this is a backstop: a covered target read from an older observation no longer
+  resolves and raises `StaleObservation` as usual. Other executor errors (`Timeout ...`) are unchanged.
+
 Out of scope for 1.4: choosing actions (2.x), step caps and session outcomes (2.5), OPeRA mapping (5.2).

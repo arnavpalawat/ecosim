@@ -158,6 +158,14 @@ def cart_link_name(obs):
     return names[0]
 
 
+def drawer_qty(obs):
+    """The quantity the open cart drawer shows. While the drawer is open its backdrop covers the header, so the
+    'Cart (n)' link is not listed (a person could not click it); the drawer's own text carries the count."""
+    text = sec(obs, "Your cart").text
+    assert " Qty " in text, text
+    return int(text.split(" Qty ", 1)[1].split()[0])
+
+
 async def state(page):
     """Everything an illegal action must not change: DOM, scroll position, URL."""
     return (await page.snapshot(), await page.evaluate("() => window.scrollY"), page.url)
@@ -258,7 +266,7 @@ def test_add_to_cart_changes_cart_count(env):
         obs = await read(page)
         assert cart_link_name(obs) == "Cart (0)"
         res = await go(page, A("click", el(obs, "button", "Add to cart").id), obs)
-        assert cart_link_name(res.obs) == "Cart (1)"
+        assert drawer_qty(res.obs) == 1 and await page.evaluate("() => document.querySelector('#cart-count').textContent") == "1"
         assert res.info.purchase_intent is True
         assert (res.info.target_role, res.info.target_name) == ("button", "Add to cart")
         assert res.info.navigated is False and res.done is False
@@ -270,7 +278,7 @@ def test_quantity_then_add_to_cart(env):
         obs = await read(page)
         res = await go(page, A("set_quantity", el(obs, "number", "Quantity").id, value=3), obs)
         res = await go(page, A("click", el(res.obs, "button", "Add to cart").id), res.obs)
-        assert cart_link_name(res.obs) == "Cart (3)"
+        assert drawer_qty(res.obs) == 3
     env.with_page(PROD, body)
 
 
@@ -555,6 +563,7 @@ def test_stale_when_the_page_changed_under_the_observation(env):
         obs = await read(page)
         cart_old = link_to(obs, CART, "Cart (0)")
         await page.raw.click("#add-to-cart")     # the page's own handler renames the "Cart (0)" link
+        await page.raw.click("#drawer-close")    # (and opens the drawer over it: close that, so only the name differs)
         await page.settle()
         assert cart_link_name(await read(page)) != "Cart (0)"
         before = await state(page)
@@ -874,7 +883,7 @@ def test_full_funnel_home_to_checkout_stub(env):
         assert price_for(Size="12 x 16 in", Material="Canvas") in sec(obs, "Dune Gradient Art Print").text
         # add to cart
         obs = await step(obs, A("click", el(obs, "button", "Add to cart").id), "button", "Add to cart")
-        assert cart_link_name(obs) == "Cart (2)"
+        assert drawer_qty(obs) == 2             # the drawer is open over the header's cart link
         # cart
         obs = await step(obs, A("click", link_to(obs, CART, "View cart").id), "link", "View cart")
         assert obs.url == CART and cart_link_name(obs) == "Cart (2)"
@@ -892,3 +901,62 @@ def test_full_funnel_home_to_checkout_stub(env):
         res = await go(page, A("leave"), obs)
         assert res.done is True and res.obs.url == CHECKOUT
     env.with_page(HOME, body)
+
+
+# ------------------------------------------------------------------ covered targets (Test 2 rehearsal, finding 1)
+
+COVERED = "/fx/covered.html"
+
+
+def test_a_control_under_the_open_cart_drawer_is_not_a_legal_target(env):
+    """After Add to cart the drawer's backdrop covers the page. The header's cart link is then neither listed nor
+    legal, and an observation from before the drawer opened is stale for it (nothing is touched, nothing waits)."""
+    async def body(page):
+        before = await read(page)
+        add = el(before, "button", "Add to cart")
+        obs = (await go(page, A("click", add.id), before)).obs
+        legal = legal_actions(obs, can_go_back=False)
+        names = {e.name for e in obs.elements}
+        assert names == {"Close", "View cart", "Checkout"} and not any(n.startswith("Cart (") for n in names)
+        assert set(legal.click) == {e.id for e in obs.elements}
+        was = await state(page)
+        t = asyncio.get_running_loop().time()
+        with pytest.raises(StaleObservation):
+            await go(page, A("click", add.id), before)             # covered now: the id no longer resolves
+        assert asyncio.get_running_loop().time() - t < 1.0 and await state(page) == was
+        # the drawer's own controls work, and closing it gives the page back
+        obs = (await go(page, A("click", el(obs, "button", "Close").id), obs)).obs
+        assert "Add to cart" in {e.name for e in obs.elements} and cart_link_name(obs) == "Cart (1)"
+    env.with_page(PROD, body)
+
+
+def test_a_blocked_click_fails_fast_with_a_distinct_error_and_clicks_nothing(env):
+    """A link the reader lists (it is under a fixed bar, which scrolling normally clears) but that cannot be brought
+    clear: the click is not attempted, the step reports ``BLOCKED`` in well under the 5 s action timeout, and the
+    page does not navigate."""
+    async def body(page):
+        obs = await read(page)
+        stuck = el(obs, "link", "Stuck under the bar")
+        t = asyncio.get_running_loop().time()
+        r = await go(page, A("click", stuck.id), obs, store=None)
+        took = asyncio.get_running_loop().time() - t
+        assert r.info.error and r.info.error.startswith(T.BLOCKED) and "<header>" in r.info.error
+        assert took < 1.0, f"{took:.2f}s"
+        assert not r.info.navigated and urlsplit(page.raw.url).path == COVERED and not r.done
+        assert "Timeout" not in r.info.error
+    env.with_page(COVERED, body)
+
+
+def test_a_click_under_a_sticky_bar_that_scrolling_clears_still_works(env):
+    async def body(page):
+        await page.evaluate("""() => { const a = [...document.querySelectorAll('a')].find(x => x.textContent === 'Lower link');
+                                      window.scrollTo(0, a.getBoundingClientRect().top + window.scrollY - 20); }""")
+        obs = await read(page)
+        low = el(obs, "link", "Lower link")
+        hit = await page.evaluate("""() => { const a = [...document.querySelectorAll('a')].find(x => x.textContent === 'Lower link');
+                                            const r = a.getBoundingClientRect();
+                                            return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).localName; }""")
+        assert hit == "header"                                      # it IS under the bar right now
+        r = await go(page, A("click", low.id), obs, store=None)
+        assert r.info.error is None and r.info.navigated and urlsplit(page.raw.url).path == "/fx/other.html"
+    env.with_page(COVERED, body)

@@ -13,6 +13,11 @@ Order of work
    a search box that sits in a form with other fields). They only read, so a refusal is still ``IllegalAction`` with
    the page exactly as it was (same DOM, scroll position, URL).
 4. Act: scroll into place if needed, then the action. ``await page.settle()``, then ``read(page)``.
+   A click is hit-tested first (``_JS_CLICK_BLOCKED``): if it would land on something that covers the target, also
+   after the target is scrolled to the middle of the viewport (a modal's backdrop, not a sticky bar), nothing is
+   clicked and the step's ``error`` starts with ``BLOCKED`` and names
+   what is in the way. That takes milliseconds; without it Playwright retries the click until the 5 s timeout. The
+   reader does not list covered controls, so this is the backstop for an observation that is out of date.
 
 There are no wall-clock sleeps: ``settle`` is the only waiting. ``purchase_intent`` is decided before acting, on the
 page the shopper was on: the store's ``purchase_intent`` selectors whose ``pages`` include that page's path are
@@ -36,7 +41,9 @@ from ecosim.config.action_config import (
 )
 from ecosim.world.page_reader import Observation, locate, read
 
-__all__ = ["execute", "can_go_back", "StepResult", "StepInfo", "IllegalAction", "StaleObservation"]
+__all__ = ["execute", "can_go_back", "StepResult", "StepInfo", "IllegalAction", "StaleObservation", "BLOCKED"]
+
+BLOCKED = "blocked: "    # StepInfo.error starts with this when a click was not made because the target is covered
 
 _ACTION_TIMEOUT_MS = 5000
 
@@ -118,6 +125,20 @@ _JS_SEARCH_CHECK = """(el) => {
   return null;
 }"""
 
+# What a click on the node's centre would hit instead of the node, or null when it would hit the node (the node
+# itself, anything inside it, an ancestor, or its own <label>: the same test as the reader's ``covered``). null too
+# when the centre is outside the viewport: Playwright's own click then decides. Only the tag name is reported: ids
+# and class names are the page's internals and must not make two versions of a page log different errors.
+_JS_CLICK_BLOCKED = """(el) => {
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  if (!(r.width > 0 && r.height > 0) || x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+  const top = document.elementFromPoint(x, y);
+  if (!top || top === el || el.contains(top) || top.contains(el)) return null;
+  if (el.labels && Array.prototype.some.call(el.labels, (l) => l.contains(top))) return null;
+  return top.localName;
+}"""
+
 _JS_SCROLL_TOP = """(el) => {
   const de = document.documentElement;
   const pageH = Math.max(de.scrollHeight, document.body ? document.body.scrollHeight : 0);
@@ -187,7 +208,15 @@ async def execute(page, action: Action, obs: Observation, *, store=None) -> Step
                 kind = await _purchase_kind(page, node, store)
         try:
             if t == CLICK:
-                await node.click(timeout=_ACTION_TIMEOUT_MS)
+                await node.scroll_into_view_if_needed(timeout=_ACTION_TIMEOUT_MS)
+                cover = await node.evaluate(_JS_CLICK_BLOCKED)
+                if cover:     # under a sticky bar, perhaps: bring it to the middle of the viewport and look again
+                    await node.evaluate("(el) => el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'})")
+                    cover = await node.evaluate(_JS_CLICK_BLOCKED)
+                if cover:
+                    error = f"{BLOCKED}the click would land on <{cover}>, which covers the target; nothing was clicked"
+                else:
+                    await node.click(timeout=_ACTION_TIMEOUT_MS)
             elif t == SELECT_OPTION:
                 await node.scroll_into_view_if_needed(timeout=_ACTION_TIMEOUT_MS)
                 await node.select_option(index=idx, timeout=_ACTION_TIMEOUT_MS)

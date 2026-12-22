@@ -75,6 +75,10 @@ def read_html(html: str, *, url: str = "", cap_tokens: int = 4000) -> Observatio
   or contrast < 1.1 against the effective background; not judged over background images, with a `text-shadow`, or for
   `background-clip:text`); and input/select/textarea/button boxes under 4 px in either dimension.
   **Shadow DOM and same-origin iframes are not read** (their content is dropped, which is the safe direction).
+  **Covered controls (added 2026-12-22 after the Test 2 rehearsal; see section 8):** an interactive element is not
+  listed when a click on it would land on something else, i.e. the top element at the centre of its box
+  (`document.elementFromPoint`) is not the element, a descendant, an ancestor or its own `<label>`. Only controls
+  are dropped: prose under a see-through backdrop stays, because a person can still read it.
 - **Static mode:** excluded are `<head>` (except `<title>`), `<script>`, `<style>`, `<template>`, `<noscript>`,
   `<svg>` text, the `hidden` attribute, `aria-hidden="true"` (any case), inline `style` containing `display:none`
   or `visibility:hidden`, and the content of a `<details>` without `open` (except its first `<summary>`). Hidden
@@ -192,5 +196,26 @@ cap, keep it anyway, set `truncated=True`, and report it.
   looks sections up in the structured `Observation`, not the text. Fix: `Section.tag`, and the section line in §5
   (`--- [s-…] <label> …`). Ids are unchanged; the text grows by about 5 tokens per section (the four mock pages:
   +13 to +35 tokens). A test now checks that every section id the action schema offers is on a `---` line.
+
+- **Covered controls (2026-12-22, Test 2 rehearsal finding 1):** after Add to cart the mock store opens its cart
+  drawer with a backdrop over the whole page (`.drawer-overlay`, as most real stores do). The reader still listed
+  the header's "Cart (1)" link and the product form under it; a click there waited out the executor's 5 s timeout
+  and was logged as an error step (23 steps in 14 of 300 rehearsal sessions). **The fault was the reader's, not the
+  store's:** legality is computed from the observation alone (`docs/actions.md` section 2), so the observation is
+  the only place that can say a control cannot be used, and a backdrop over the header is what real stores do, so
+  changing the store would only have hidden the gap (and changed the frozen page hashes). The rule (same JS walk,
+  so `read` and `locate` agree; one `elementFromPoint` per control, no extra round-trip):
+  - the centre of the control's box is hit-tested. The control, anything inside it, an ancestor (an inline link
+    wrapped over two lines has its centre in the paragraph) and its own `<label>` count as the control;
+  - a control under a **fixed** layer (a sticky bar), or off screen in a section that is in view, is dropped only if
+    the middle of the viewport, where scrolling would bring it, is under a fixed layer too. So a sticky bar never
+    hides a control, and a modal's backdrop hides all of them;
+  - a control scrolled out of sight inside an `overflow:auto|scroll` box is not judged (a person can scroll the box);
+  - `pointer-events:none` layers do not cover anything (clicks pass through them);
+  - static mode has no layout and lists everything, as before.
+  Nothing changes on a page with no overlay: the four golden files and every id are unchanged, and a layout read of
+  the mock pages still takes 4 to 10 ms. With the drawer open the product page now lists exactly `Close`,
+  `View cart` and `Checkout`. Ids of the remaining controls are unchanged (an ordinal could shift only if a covered
+  control shared role and name with a listed one in the same section).
 
 Out of scope for 1.3: executing actions (1.4), screenshots, and OPeRA field mapping (5.2/5.3).

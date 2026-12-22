@@ -1186,3 +1186,78 @@ def test_live_product_page_read_is_fast(env):
 
     ms = env.run(go())
     assert ms < 150, f"{ms:.0f} ms"
+
+
+# ------------------------------------------------------------------ covered controls (Test 2 rehearsal, finding 1)
+
+PRODUCT = "/products/dune-gradient-print.html"
+
+
+def _names(obs):
+    return [(e.role, e.name) for e in obs.elements]
+
+
+def test_controls_under_the_open_cart_drawer_are_not_listed_and_come_back_when_it_closes(env):
+    """The mock store's cart drawer opens with a backdrop over the whole page. A person cannot click what is under
+    it, so the reader must not offer it: only the drawer's own controls are listed. The page's prose stays (it is
+    still readable through the backdrop)."""
+    async def go():
+        async with await env.browser.open_page(env.base + PRODUCT) as p:
+            before = await read(p)
+            await p.raw.click("#add-to-cart")
+            opened = await read(p)
+            again = await read(p)
+            await p.raw.click("#drawer-close")
+            closed = await read(p)
+            return before, opened, again, closed
+
+    before, opened, again, closed = env.run(go())
+    assert ("button", "Add to cart") in _names(before) and ("select", "Size") in _names(before)
+    assert _names(opened) == [("button", "Close"), ("link", "View cart"), ("link", "Checkout")]
+    drawer = [s for s in opened.sections if s.heading == "Your cart"][0]
+    assert {e.section_id for e in opened.elements} == {drawer.id}
+    assert not any(n.startswith("Cart (") for _r, n in _names(opened))            # the header's cart link is covered
+    assert "$26.00" in opened.text and "Added to cart." in opened.text            # prose under the backdrop stays
+    assert ids_in_text(opened.text) == {e.id for e in opened.elements}
+    assert opened.text == again.text and opened.obs_hash == again.obs_hash        # deterministic
+    # closed again: everything is back under the ids it had before (the cart link's name changed with the count)
+    ids = lambda o: {(e.role, e.name): e.id for e in o.elements if not e.name.startswith("Cart (")}
+    assert ids(closed) == ids(before) and ("link", "Cart (1)") in _names(closed)
+
+
+def test_covered_fixture_only_a_real_cover_hides_a_control(env):
+    """A control is dropped when a click on it would land on something else, and scrolling cannot fix that. It is
+    kept under a fixed bar (scrolling moves it clear), under a layer that lets clicks through, when it is merely
+    scrolled out of sight inside a scrollable box, and when it is a link wrapped over two lines (whose box centre
+    lies in the paragraph)."""
+    env.put("/fx/covered.html", fx_html("covered.html"))
+    try:
+        obs = env.layout("/fx/covered.html")
+    finally:
+        env.overrides.pop("/fx/covered.html", None)
+    names = [n for _r, n in _names(obs)]
+    assert "Behind a panel" not in names
+    assert "A panel lies over the button." in obs.text                             # the cover's own text is visible
+    for kept in ("Bar link", "Under the sticky bar", "Behind glass", "In a scrolled box",
+                 "a link that wraps over two lines here", "In the open"):
+        assert kept in names, (kept, names)
+
+
+def test_locate_agrees_with_read_about_covered_controls(env):
+    """``locate`` runs the same walk, so an id read with the drawer open resolves to the same node, and a control
+    that is covered now (its id read before the drawer opened) no longer resolves."""
+    from ecosim.world.page_reader import locate
+
+    async def go():
+        async with await env.browser.open_page(env.base + PRODUCT) as p:
+            before = await read(p)
+            await p.raw.click("#add-to-cart")
+            opened = await read(p)
+            add = by_name(before, "Add to cart", "button")
+            close = by_name(opened, "Close", "button")
+            covered = await locate(p, add.id)
+            node = await locate(p, close.id)
+            return covered, await node.evaluate("e => e.id")
+
+    covered, close_dom_id = env.run(go())
+    assert covered is None and close_dom_id == "drawer-close"

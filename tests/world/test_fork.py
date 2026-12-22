@@ -149,7 +149,10 @@ def test_cart_state_is_reproduced():
     r4, before = run(replay(None, "shop", 4))
     assert before is None                    # nothing in the cart before add-to-cart
     r5, after = run(replay(None, "shop", 5))
-    assert after == cart and "Cart (2)" in {e.name for e in r5.obs.elements}
+    # after add-to-cart the drawer is open over the page: only its controls are listed (its backdrop covers the
+    # header's "Cart (2)" link), and its text carries the quantity
+    assert after == cart and {e.name for e in r5.obs.elements} == {"Close", "View cart", "Checkout"}
+    assert "Qty 2" in next(s.text for s in r5.obs.sections if s.heading == "Your cart")
 
 
 # ------------------------------------------------------------------ expect_hashes
