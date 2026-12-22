@@ -1,0 +1,470 @@
+{
+ "schema_version": "0.1-draft",
+ "store": "mock-store-demo",
+ "viewport": {
+  "width": 1280,
+  "height": 800
+ },
+ "pages": {
+  "A": {
+   "page_hash": "sha256:e3c8168699b8c8e4",
+   "edit": null,
+   "height": 2820,
+   "changed_ids": [],
+   "sections": [
+    {
+     "name": "hero",
+     "y": 0,
+     "height": 520,
+     "elements": [
+      {
+       "id": "e-a31d2b",
+       "role": "heading",
+       "text": "Small-batch coffee, delivered",
+       "changed": false
+      },
+      {
+       "id": "e-574129",
+       "role": "text",
+       "text": "Smooth, chocolatey, low acid.",
+       "changed": false
+      },
+      {
+       "id": "e-c05918",
+       "role": "text",
+       "text": "Roasted the week it ships.",
+       "changed": false
+      },
+      {
+       "id": "e-ae6c79",
+       "role": "button",
+       "text": "Shop the roasts",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "features",
+     "y": 520,
+     "height": 380,
+     "elements": [
+      {
+       "id": "e-544232",
+       "role": "heading",
+       "text": "Why people switch",
+       "changed": false
+      },
+      {
+       "id": "e-0c16b1",
+       "role": "text",
+       "text": "Direct trade with 6 farms",
+       "changed": false
+      },
+      {
+       "id": "e-9f3222",
+       "role": "text",
+       "text": "Roasted to order",
+       "changed": false
+      },
+      {
+       "id": "e-5b8a8b",
+       "role": "link",
+       "text": "How we source",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "plans",
+     "y": 900,
+     "height": 440,
+     "elements": [
+      {
+       "id": "e-d09a3f",
+       "role": "heading",
+       "text": "Choose your plan",
+       "changed": false
+      },
+      {
+       "id": "e-3ac09e",
+       "role": "select",
+       "text": "Bag size: 12 oz",
+       "changed": false
+      },
+      {
+       "id": "e-dc2e82",
+       "role": "select",
+       "text": "Grind: whole bean",
+       "changed": false
+      },
+      {
+       "id": "e-c404dc",
+       "role": "button",
+       "text": "Add to cart",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "pricing",
+     "y": 1340,
+     "height": 320,
+     "elements": [
+      {
+       "id": "e-1e23ce",
+       "role": "heading",
+       "text": "Pricing",
+       "changed": false
+      },
+      {
+       "id": "e-64f69b",
+       "role": "text",
+       "text": "$16 per bag",
+       "changed": false
+      },
+      {
+       "id": "e-1e2ea6",
+       "role": "button",
+       "text": "Start subscription",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "reviews",
+     "y": 1660,
+     "height": 420,
+     "elements": [
+      {
+       "id": "e-c787fa",
+       "role": "heading",
+       "text": "Reviews",
+       "changed": false
+      },
+      {
+       "id": "e-9f8e8f",
+       "role": "rating",
+       "text": "4.6 \u2605 from 312 reviews",
+       "changed": false
+      },
+      {
+       "id": "e-894567",
+       "role": "text",
+       "text": "\u201cBest beans I've had by mail.\u201d",
+       "changed": false
+      },
+      {
+       "id": "e-546410",
+       "role": "button",
+       "text": "Show more reviews",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "shipping",
+     "y": 2080,
+     "height": 240,
+     "elements": [
+      {
+       "id": "e-7c7d63",
+       "role": "heading",
+       "text": "Shipping",
+       "changed": false
+      },
+      {
+       "id": "e-a8473e",
+       "role": "text",
+       "text": "$4.95 per order",
+       "changed": false
+      },
+      {
+       "id": "e-740062",
+       "role": "link",
+       "text": "Delivery details",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "faq",
+     "y": 2320,
+     "height": 320,
+     "elements": [
+      {
+       "id": "e-69467c",
+       "role": "heading",
+       "text": "FAQ",
+       "changed": false
+      },
+      {
+       "id": "e-30de18",
+       "role": "button",
+       "text": "Can I cancel anytime?",
+       "changed": false
+      },
+      {
+       "id": "e-ee4bc5",
+       "role": "button",
+       "text": "Can I skip a month?",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "footer",
+     "y": 2640,
+     "height": 180,
+     "elements": [
+      {
+       "id": "e-030184",
+       "role": "link",
+       "text": "Contact us",
+       "changed": false
+      },
+      {
+       "id": "e-178c4d",
+       "role": "text",
+       "text": "\u00a9 Mock Roasters",
+       "changed": false
+      }
+     ]
+    }
+   ]
+  },
+  "B": {
+   "page_hash": "sha256:954c7af01aba827f",
+   "edit": "shipping-in-pricing",
+   "height": 2820,
+   "changed_ids": [
+    "e-234e2c"
+   ],
+   "sections": [
+    {
+     "name": "hero",
+     "y": 0,
+     "height": 520,
+     "elements": [
+      {
+       "id": "e-a31d2b",
+       "role": "heading",
+       "text": "Small-batch coffee, delivered",
+       "changed": false
+      },
+      {
+       "id": "e-574129",
+       "role": "text",
+       "text": "Smooth, chocolatey, low acid.",
+       "changed": false
+      },
+      {
+       "id": "e-c05918",
+       "role": "text",
+       "text": "Roasted the week it ships.",
+       "changed": false
+      },
+      {
+       "id": "e-ae6c79",
+       "role": "button",
+       "text": "Shop the roasts",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "features",
+     "y": 520,
+     "height": 380,
+     "elements": [
+      {
+       "id": "e-544232",
+       "role": "heading",
+       "text": "Why people switch",
+       "changed": false
+      },
+      {
+       "id": "e-0c16b1",
+       "role": "text",
+       "text": "Direct trade with 6 farms",
+       "changed": false
+      },
+      {
+       "id": "e-9f3222",
+       "role": "text",
+       "text": "Roasted to order",
+       "changed": false
+      },
+      {
+       "id": "e-5b8a8b",
+       "role": "link",
+       "text": "How we source",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "plans",
+     "y": 900,
+     "height": 440,
+     "elements": [
+      {
+       "id": "e-d09a3f",
+       "role": "heading",
+       "text": "Choose your plan",
+       "changed": false
+      },
+      {
+       "id": "e-3ac09e",
+       "role": "select",
+       "text": "Bag size: 12 oz",
+       "changed": false
+      },
+      {
+       "id": "e-dc2e82",
+       "role": "select",
+       "text": "Grind: whole bean",
+       "changed": false
+      },
+      {
+       "id": "e-c404dc",
+       "role": "button",
+       "text": "Add to cart",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "pricing",
+     "y": 1340,
+     "height": 320,
+     "elements": [
+      {
+       "id": "e-1e23ce",
+       "role": "heading",
+       "text": "Pricing",
+       "changed": false
+      },
+      {
+       "id": "e-64f69b",
+       "role": "text",
+       "text": "$16 per bag",
+       "changed": false
+      },
+      {
+       "id": "e-234e2c",
+       "role": "text",
+       "text": "+ $4.95 shipping per order",
+       "changed": true
+      },
+      {
+       "id": "e-1e2ea6",
+       "role": "button",
+       "text": "Start subscription",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "reviews",
+     "y": 1660,
+     "height": 420,
+     "elements": [
+      {
+       "id": "e-c787fa",
+       "role": "heading",
+       "text": "Reviews",
+       "changed": false
+      },
+      {
+       "id": "e-9f8e8f",
+       "role": "rating",
+       "text": "4.6 \u2605 from 312 reviews",
+       "changed": false
+      },
+      {
+       "id": "e-894567",
+       "role": "text",
+       "text": "\u201cBest beans I've had by mail.\u201d",
+       "changed": false
+      },
+      {
+       "id": "e-546410",
+       "role": "button",
+       "text": "Show more reviews",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "shipping",
+     "y": 2080,
+     "height": 240,
+     "elements": [
+      {
+       "id": "e-7c7d63",
+       "role": "heading",
+       "text": "Shipping",
+       "changed": false
+      },
+      {
+       "id": "e-a8473e",
+       "role": "text",
+       "text": "$4.95 per order",
+       "changed": false
+      },
+      {
+       "id": "e-740062",
+       "role": "link",
+       "text": "Delivery details",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "faq",
+     "y": 2320,
+     "height": 320,
+     "elements": [
+      {
+       "id": "e-69467c",
+       "role": "heading",
+       "text": "FAQ",
+       "changed": false
+      },
+      {
+       "id": "e-30de18",
+       "role": "button",
+       "text": "Can I cancel anytime?",
+       "changed": false
+      },
+      {
+       "id": "e-ee4bc5",
+       "role": "button",
+       "text": "Can I skip a month?",
+       "changed": false
+      }
+     ]
+    },
+    {
+     "name": "footer",
+     "y": 2640,
+     "height": 180,
+     "elements": [
+      {
+       "id": "e-030184",
+       "role": "link",
+       "text": "Contact us",
+       "changed": false
+      },
+      {
+       "id": "e-178c4d",
+       "role": "text",
+       "text": "\u00a9 Mock Roasters",
+       "changed": false
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
