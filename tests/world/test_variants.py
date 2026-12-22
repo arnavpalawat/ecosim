@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow  # the edit guard drives a real browser (~2 s per page); quick suite skips it
+
 pytest.importorskip("playwright")
 from ecosim.world import variants as V  # noqa: E402
 from ecosim.world.browser import Browser  # noqa: E402

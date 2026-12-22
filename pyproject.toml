@@ -22,3 +22,6 @@ include = ["ecosim*"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
+markers = [
+    "slow: browser-heavy tests (edit guard, edit suite, action executor); skipped by the quick suite: -m 'not slow'",
+]
