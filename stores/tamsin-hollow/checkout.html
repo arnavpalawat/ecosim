@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkout | Tamsin Hollow</title>
+<meta name="description" content="">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
+<script src="/assets/store.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header" id="site-header">
+<div class="container header-inner">
+<a class="logo" href="/index.html">Tamsin Hollow</a>
+<nav class="main-nav" aria-label="Main"><ul><li><a href="/collections/wall-art.html">Wall Art</a></li><li><a href="/collections/home-goods.html">Textiles &amp; Tabletop</a></li><li><a href="/about.html">About</a></li></ul></nav>
+<a class="cart-link" id="cart-link" href="/cart.html">Cart (<span id="cart-count">0</span>)</a>
+</div>
+</header>
+<main id="main">
+<div class="container section narrow">
+<h1>Checkout</h1>
+<p class="notice" id="checkout-notice"><strong>This is a demo store.</strong> No payment is taken and no order is placed.</p>
+<div id="checkout-empty" hidden><p>Your cart is empty. <a href="/collections/wall-art.html">Keep shopping</a></p></div>
+<section id="order-summary" class="block" hidden>
+<h2>Order summary</h2>
+<ul id="summary-items" class="summary-items"></ul>
+<p class="subtotal-row"><span>Subtotal</span> <strong id="summary-subtotal">$0.00</strong></p>
+<p class="subtotal-row"><span>Shipping</span> <span id="summary-shipping">$0.00</span></p>
+<p class="subtotal-row total"><span>Total</span> <strong id="summary-total">$0.00</strong></p>
+</section>
+<p><a class="button secondary" id="back-to-cart" href="/cart.html">Back to cart</a> <a class="button secondary" href="/index.html">Back to the shop</a></p>
+</div>
+</main>
+<footer class="site-footer" id="site-footer">
+<div class="container footer-inner">
+<div><p class="logo small">Tamsin Hollow</p><p>Calm colour for every room.</p></div>
+<ul class="footer-links"><li><a href="/about.html">About</a></li><li><a href="/shipping.html">Shipping</a></li><li><a href="/returns.html">Returns</a></li><li><a href="/contact.html">Contact</a></li></ul>
+</div>
+<p class="container fine-print">Tamsin Hollow is a fictional demo store. No orders are taken and no payment is processed.</p>
+</footer>
+<div class="drawer-overlay" id="drawer-overlay" hidden></div>
+<aside class="drawer" id="cart-drawer" aria-label="Cart" hidden>
+<div class="drawer-head"><h2>Your cart</h2><button type="button" id="drawer-close" class="icon-button" aria-label="Close cart">Close</button></div>
+<ul class="drawer-items" id="drawer-items"></ul>
+<p class="drawer-empty" id="drawer-empty">Your cart is empty.</p>
+<div class="drawer-foot">
+<p class="subtotal-row"><span>Subtotal</span> <strong id="drawer-subtotal">$0.00</strong></p>
+<a class="button secondary" id="drawer-view-cart" href="/cart.html">View cart</a>
+<a class="button" id="drawer-checkout" href="/checkout.html">Checkout</a>
+</div>
+</aside>
+</body>
+</html>

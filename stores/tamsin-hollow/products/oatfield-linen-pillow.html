@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oatfield Linen Pillow | Tamsin Hollow</title>
+<meta name="description" content="A relaxed, softly textured pillow in a natural oat shade. The cover zips off for washing.">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
+<script src="/assets/store.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header" id="site-header">
+<div class="container header-inner">
+<a class="logo" href="/index.html">Tamsin Hollow</a>
+<nav class="main-nav" aria-label="Main"><ul><li><a href="/collections/wall-art.html">Wall Art</a></li><li><a href="/collections/home-goods.html">Textiles &amp; Tabletop</a></li><li><a href="/about.html">About</a></li></ul></nav>
+<a class="cart-link" id="cart-link" href="/cart.html">Cart (<span id="cart-count">0</span>)</a>
+</div>
+</header>
+<main id="main">
+<div class="container section product">
+<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/index.html">Home</a> / <a href="/collections/home-goods.html">Textiles &amp; Tabletop</a> / <span>Oatfield Linen Pillow</span></nav>
+<div class="product-layout">
+<div class="product-media"><img id="product-image" src="/assets/img/oatfield-linen-pillow.svg" alt="Oatfield Linen Pillow" width="600" height="600"></div>
+<div class="product-info">
+<h1 id="product-title">Oatfield Linen Pillow</h1>
+<p class="rating">4.7 out of 5 (3 reviews)</p>
+<p class="price" id="price">$42.00</p>
+<p class="blurb">A relaxed, softly textured pillow in a natural oat shade. The cover zips off for washing.</p>
+<form id="product-form" class="product-form" action="/cart.html" method="get" onsubmit="return false">
+<div class="field"><label for="option-size">Size</label><select id="option-size" class="option-select" name="Size"><option value="18 x 18 in">18 x 18 in</option><option value="20 x 20 in">20 x 20 in</option></select></div>
+<div class="field"><label for="option-cover">Cover</label><select id="option-cover" class="option-select" name="Cover"><option value="Linen">Linen</option><option value="Cotton velvet">Cotton velvet</option></select></div>
+<div class="field"><label for="quantity">Quantity</label><input id="quantity" name="quantity" type="number" min="1" max="10" value="1"></div>
+<button type="button" id="add-to-cart" class="button">Add to cart</button>
+<p class="form-note" id="add-status" role="status"></p>
+</form>
+<section class="block" id="included-section"><h2>What's included</h2><ul id="included"><li>Washable cover</li><li>Pillow insert</li></ul></section>
+</div>
+</div>
+<section class="block" id="description"><h2>Description</h2><p>A relaxed, softly textured pillow in a natural oat shade. The cover zips off for washing.</p><ul><li>Hidden zip closure</li><li>Insert included</li><li>Machine washable cover</li></ul></section>
+<section class="block" id="pricing"><h2>Prices by option</h2>
+<table id="price-table"><thead><tr><th>Size</th><th>Cover</th><th>Price</th></tr></thead><tbody><tr><td>18 x 18 in</td><td>Linen</td><td>$42.00</td></tr><tr><td>18 x 18 in</td><td>Cotton velvet</td><td>$52.00</td></tr><tr><td>20 x 20 in</td><td>Linen</td><td>$48.00</td></tr><tr><td>20 x 20 in</td><td>Cotton velvet</td><td>$58.00</td></tr></tbody></table></section>
+<section class="block" id="shipping-returns"><h2>Shipping and returns</h2>
+<p>Free shipping on orders over $75.00. Otherwise shipping is a flat $6.95.</p>
+<p>Returns accepted within 30 days of delivery. See <a href="/shipping.html">shipping</a> and <a href="/returns.html">returns</a>.</p></section>
+<section class="block" id="reviews"><h2>Reviews</h2><ul class="reviews"><li class="review"><p class="review-head"><strong>Corin A.</strong> <span class="stars">5 out of 5 stars</span></p><p>Soft, sturdy zip, and the insert is plump without being stiff.</p></li><li class="review"><p class="review-head"><strong>Beth M.</strong> <span class="stars">4 out of 5 stars</span></p><p>Colour matches the photos. I would order a second one.</p></li><li class="review"><p class="review-head"><strong>Tomas K.</strong> <span class="stars">5 out of 5 stars</span></p><p>Washed the cover once and it held its shape.</p></li></ul>
+<p class="fine">Reviews are invented for this demo store.</p></section>
+</div>
+</main>
+<footer class="site-footer" id="site-footer">
+<div class="container footer-inner">
+<div><p class="logo small">Tamsin Hollow</p><p>Calm colour for every room.</p></div>
+<ul class="footer-links"><li><a href="/about.html">About</a></li><li><a href="/shipping.html">Shipping</a></li><li><a href="/returns.html">Returns</a></li><li><a href="/contact.html">Contact</a></li></ul>
+</div>
+<p class="container fine-print">Tamsin Hollow is a fictional demo store. No orders are taken and no payment is processed.</p>
+</footer>
+<div class="drawer-overlay" id="drawer-overlay" hidden></div>
+<aside class="drawer" id="cart-drawer" aria-label="Cart" hidden>
+<div class="drawer-head"><h2>Your cart</h2><button type="button" id="drawer-close" class="icon-button" aria-label="Close cart">Close</button></div>
+<ul class="drawer-items" id="drawer-items"></ul>
+<p class="drawer-empty" id="drawer-empty">Your cart is empty.</p>
+<div class="drawer-foot">
+<p class="subtotal-row"><span>Subtotal</span> <strong id="drawer-subtotal">$0.00</strong></p>
+<a class="button secondary" id="drawer-view-cart" href="/cart.html">View cart</a>
+<a class="button" id="drawer-checkout" href="/checkout.html">Checkout</a>
+</div>
+</aside>
+</body>
+</html>

@@ -1,0 +1,646 @@
+{
+  "schema_version": 1,
+  "store": {
+    "name": "Tamsin Hollow",
+    "slug": "tamsin-hollow",
+    "fictional": true,
+    "currency": "USD",
+    "home": "/index.html"
+  },
+  "pages": {
+    "collections": [
+      {
+        "id": "wall-art",
+        "title": "Wall Art",
+        "url": "/collections/wall-art.html",
+        "products": [
+          "harbor-lines-print",
+          "fern-study-print",
+          "dune-gradient-print"
+        ]
+      },
+      {
+        "id": "home-goods",
+        "title": "Textiles & Tabletop",
+        "url": "/collections/home-goods.html",
+        "products": [
+          "oatfield-linen-pillow",
+          "ridgeline-stripe-pillow",
+          "marlow-wool-throw",
+          "fieldstone-flatweave-rug",
+          "hearth-stoneware-mug"
+        ]
+      }
+    ],
+    "cart": "/cart.html",
+    "checkout": "/checkout.html",
+    "info": [
+      "/about.html",
+      "/shipping.html",
+      "/returns.html",
+      "/contact.html"
+    ]
+  },
+  "policies": {
+    "free_shipping_threshold": 75,
+    "flat_shipping_rate": 6.95,
+    "returns_window_days": 30,
+    "shipping_page": "/shipping.html",
+    "returns_page": "/returns.html"
+  },
+  "products": [
+    {
+      "id": "harbor-lines-print",
+      "title": "Harbor Lines Art Print",
+      "url": "/products/harbor-lines-print.html",
+      "collection": "wall-art",
+      "base_price": 24,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "8 x 10 in",
+            "12 x 16 in",
+            "18 x 24 in"
+          ]
+        },
+        {
+          "name": "Material",
+          "selector": "#option-material",
+          "values": [
+            "Matte paper",
+            "Canvas"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "8 x 10 in",
+            "Material": "Matte paper"
+          },
+          "price": 24
+        },
+        {
+          "options": {
+            "Size": "8 x 10 in",
+            "Material": "Canvas"
+          },
+          "price": 49
+        },
+        {
+          "options": {
+            "Size": "12 x 16 in",
+            "Material": "Matte paper"
+          },
+          "price": 38
+        },
+        {
+          "options": {
+            "Size": "12 x 16 in",
+            "Material": "Canvas"
+          },
+          "price": 72
+        },
+        {
+          "options": {
+            "Size": "18 x 24 in",
+            "Material": "Matte paper"
+          },
+          "price": 58
+        },
+        {
+          "options": {
+            "Size": "18 x 24 in",
+            "Material": "Canvas"
+          },
+          "price": 110
+        }
+      ],
+      "included": [
+        "Print only (frame not included)",
+        "Hanging hardware for canvas"
+      ]
+    },
+    {
+      "id": "fern-study-print",
+      "title": "Fern Study Art Print",
+      "url": "/products/fern-study-print.html",
+      "collection": "wall-art",
+      "base_price": 22,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "8 x 10 in",
+            "12 x 16 in",
+            "18 x 24 in"
+          ]
+        },
+        {
+          "name": "Material",
+          "selector": "#option-material",
+          "values": [
+            "Matte paper",
+            "Canvas"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "8 x 10 in",
+            "Material": "Matte paper"
+          },
+          "price": 22
+        },
+        {
+          "options": {
+            "Size": "8 x 10 in",
+            "Material": "Canvas"
+          },
+          "price": 46
+        },
+        {
+          "options": {
+            "Size": "12 x 16 in",
+            "Material": "Matte paper"
+          },
+          "price": 36
+        },
+        {
+          "options": {
+            "Size": "12 x 16 in",
+            "Material": "Canvas"
+          },
+          "price": 68
+        },
+        {
+          "options": {
+            "Size": "18 x 24 in",
+            "Material": "Matte paper"
+          },
+          "price": 54
+        },
+        {
+          "options": {
+            "Size": "18 x 24 in",
+            "Material": "Canvas"
+          },
+          "price": 104
+        }
+      ],
+      "included": [
+        "Print only (frame not included)",
+        "Hanging hardware for canvas"
+      ]
+    },
+    {
+      "id": "dune-gradient-print",
+      "title": "Dune Gradient Art Print",
+      "url": "/products/dune-gradient-print.html",
+      "collection": "wall-art",
+      "base_price": 26,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "8 x 10 in",
+            "12 x 16 in",
+            "18 x 24 in"
+          ]
+        },
+        {
+          "name": "Material",
+          "selector": "#option-material",
+          "values": [
+            "Matte paper",
+            "Canvas"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "8 x 10 in",
+            "Material": "Matte paper"
+          },
+          "price": 26
+        },
+        {
+          "options": {
+            "Size": "8 x 10 in",
+            "Material": "Canvas"
+          },
+          "price": 52
+        },
+        {
+          "options": {
+            "Size": "12 x 16 in",
+            "Material": "Matte paper"
+          },
+          "price": 40
+        },
+        {
+          "options": {
+            "Size": "12 x 16 in",
+            "Material": "Canvas"
+          },
+          "price": 76
+        },
+        {
+          "options": {
+            "Size": "18 x 24 in",
+            "Material": "Matte paper"
+          },
+          "price": 62
+        },
+        {
+          "options": {
+            "Size": "18 x 24 in",
+            "Material": "Canvas"
+          },
+          "price": 118
+        }
+      ],
+      "included": [
+        "Print only (frame not included)",
+        "Hanging hardware for canvas"
+      ]
+    },
+    {
+      "id": "oatfield-linen-pillow",
+      "title": "Oatfield Linen Pillow",
+      "url": "/products/oatfield-linen-pillow.html",
+      "collection": "home-goods",
+      "base_price": 42,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "18 x 18 in",
+            "20 x 20 in"
+          ]
+        },
+        {
+          "name": "Cover",
+          "selector": "#option-cover",
+          "values": [
+            "Linen",
+            "Cotton velvet"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "18 x 18 in",
+            "Cover": "Linen"
+          },
+          "price": 42
+        },
+        {
+          "options": {
+            "Size": "18 x 18 in",
+            "Cover": "Cotton velvet"
+          },
+          "price": 52
+        },
+        {
+          "options": {
+            "Size": "20 x 20 in",
+            "Cover": "Linen"
+          },
+          "price": 48
+        },
+        {
+          "options": {
+            "Size": "20 x 20 in",
+            "Cover": "Cotton velvet"
+          },
+          "price": 58
+        }
+      ],
+      "included": [
+        "Washable cover",
+        "Pillow insert"
+      ]
+    },
+    {
+      "id": "ridgeline-stripe-pillow",
+      "title": "Ridgeline Stripe Pillow",
+      "url": "/products/ridgeline-stripe-pillow.html",
+      "collection": "home-goods",
+      "base_price": 36,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "18 x 18 in",
+            "20 x 20 in"
+          ]
+        },
+        {
+          "name": "Cover",
+          "selector": "#option-cover",
+          "values": [
+            "Cotton canvas",
+            "Wool blend"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "18 x 18 in",
+            "Cover": "Cotton canvas"
+          },
+          "price": 36
+        },
+        {
+          "options": {
+            "Size": "18 x 18 in",
+            "Cover": "Wool blend"
+          },
+          "price": 44
+        },
+        {
+          "options": {
+            "Size": "20 x 20 in",
+            "Cover": "Cotton canvas"
+          },
+          "price": 42
+        },
+        {
+          "options": {
+            "Size": "20 x 20 in",
+            "Cover": "Wool blend"
+          },
+          "price": 50
+        }
+      ],
+      "included": [
+        "Washable cover",
+        "Pillow insert"
+      ]
+    },
+    {
+      "id": "marlow-wool-throw",
+      "title": "Marlow Throw Blanket",
+      "url": "/products/marlow-wool-throw.html",
+      "collection": "home-goods",
+      "base_price": 69,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "Throw (50 x 60 in)",
+            "Large (60 x 80 in)"
+          ]
+        },
+        {
+          "name": "Material",
+          "selector": "#option-material",
+          "values": [
+            "Cotton knit",
+            "Lambswool"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "Throw (50 x 60 in)",
+            "Material": "Cotton knit"
+          },
+          "price": 69
+        },
+        {
+          "options": {
+            "Size": "Throw (50 x 60 in)",
+            "Material": "Lambswool"
+          },
+          "price": 89
+        },
+        {
+          "options": {
+            "Size": "Large (60 x 80 in)",
+            "Material": "Cotton knit"
+          },
+          "price": 99
+        },
+        {
+          "options": {
+            "Size": "Large (60 x 80 in)",
+            "Material": "Lambswool"
+          },
+          "price": 129
+        }
+      ],
+      "included": [
+        "Cotton storage bag"
+      ]
+    },
+    {
+      "id": "fieldstone-flatweave-rug",
+      "title": "Fieldstone Flatweave Rug",
+      "url": "/products/fieldstone-flatweave-rug.html",
+      "collection": "home-goods",
+      "base_price": 59,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "2 x 3 ft",
+            "5 x 7 ft",
+            "8 x 10 ft"
+          ]
+        },
+        {
+          "name": "Pile",
+          "selector": "#option-pile",
+          "values": [
+            "Flatweave",
+            "Low pile"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "2 x 3 ft",
+            "Pile": "Flatweave"
+          },
+          "price": 59
+        },
+        {
+          "options": {
+            "Size": "2 x 3 ft",
+            "Pile": "Low pile"
+          },
+          "price": 79
+        },
+        {
+          "options": {
+            "Size": "5 x 7 ft",
+            "Pile": "Flatweave"
+          },
+          "price": 229
+        },
+        {
+          "options": {
+            "Size": "5 x 7 ft",
+            "Pile": "Low pile"
+          },
+          "price": 289
+        },
+        {
+          "options": {
+            "Size": "8 x 10 ft",
+            "Pile": "Flatweave"
+          },
+          "price": 449
+        },
+        {
+          "options": {
+            "Size": "8 x 10 ft",
+            "Pile": "Low pile"
+          },
+          "price": 559
+        }
+      ],
+      "included": [
+        "Non-slip rug pad"
+      ]
+    },
+    {
+      "id": "hearth-stoneware-mug",
+      "title": "Hearth Stoneware Mug",
+      "url": "/products/hearth-stoneware-mug.html",
+      "collection": "home-goods",
+      "base_price": 18,
+      "options": [
+        {
+          "name": "Size",
+          "selector": "#option-size",
+          "values": [
+            "12 oz",
+            "16 oz"
+          ]
+        },
+        {
+          "name": "Glaze",
+          "selector": "#option-glaze",
+          "values": [
+            "Oat",
+            "Slate"
+          ]
+        }
+      ],
+      "variants": [
+        {
+          "options": {
+            "Size": "12 oz",
+            "Glaze": "Oat"
+          },
+          "price": 18
+        },
+        {
+          "options": {
+            "Size": "12 oz",
+            "Glaze": "Slate"
+          },
+          "price": 20
+        },
+        {
+          "options": {
+            "Size": "16 oz",
+            "Glaze": "Oat"
+          },
+          "price": 22
+        },
+        {
+          "options": {
+            "Size": "16 oz",
+            "Glaze": "Slate"
+          },
+          "price": 24
+        }
+      ],
+      "included": [
+        "Gift box"
+      ]
+    }
+  ],
+  "purchase_intent": [
+    {
+      "name": "add_to_cart",
+      "kind": "add_to_cart",
+      "selector": "#add-to-cart",
+      "pages": [
+        "/products/harbor-lines-print.html",
+        "/products/fern-study-print.html",
+        "/products/dune-gradient-print.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html",
+        "/products/marlow-wool-throw.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/hearth-stoneware-mug.html"
+      ]
+    },
+    {
+      "name": "option_select",
+      "kind": "option",
+      "selector": "select.option-select",
+      "pages": [
+        "/products/harbor-lines-print.html",
+        "/products/fern-study-print.html",
+        "/products/dune-gradient-print.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html",
+        "/products/marlow-wool-throw.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/hearth-stoneware-mug.html"
+      ]
+    },
+    {
+      "name": "drawer_checkout",
+      "kind": "checkout",
+      "selector": "#drawer-checkout",
+      "pages": [
+        "/index.html",
+        "/collections/wall-art.html",
+        "/collections/home-goods.html",
+        "/products/harbor-lines-print.html",
+        "/products/fern-study-print.html",
+        "/products/dune-gradient-print.html",
+        "/products/oatfield-linen-pillow.html",
+        "/products/ridgeline-stripe-pillow.html",
+        "/products/marlow-wool-throw.html",
+        "/products/fieldstone-flatweave-rug.html",
+        "/products/hearth-stoneware-mug.html",
+        "/cart.html",
+        "/checkout.html",
+        "/about.html",
+        "/shipping.html",
+        "/returns.html",
+        "/contact.html"
+      ]
+    },
+    {
+      "name": "cart_checkout",
+      "kind": "checkout",
+      "selector": "#checkout-button",
+      "pages": [
+        "/cart.html"
+      ]
+    }
+  ]
+}
