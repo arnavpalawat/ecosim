@@ -14,11 +14,11 @@ validates. It never writes real logs: there is one producer, 2.4's `ecosim/simul
 | `persona` | 2.2 persona sampler (`ecosim.profile.profile_sampler.Persona`, field for field) |
 | `steps[].state` (stage, beliefs, doubts, intention) | 2.3 mental state |
 | `steps[].action` (+ `target`) | 1.4 action vocabulary, as executed |
-| `steps[]`, `outcome`, `usage`, `latency_ms`, `obs_hash` | 2.4 episode logger, fed by the 2.5 shopper loop |
-| `pages[v].sections`, element `id`/`role`/`text`/`box` | 1.3 reader in layout mode: `y = Section.y_top`, `height = y_bottom - y_top`, `box = Element.box` as `{x, y, w, h}`; ids are 1.3's `s-…`/`e-…`, never minted here |
+| `steps[]`, `outcome`, `usage`, `latency_ms`, `obs_hash` | 2.4 episode logger, fed by the 2.5 shopper loop. `section` is the 1.3 `Section.id` the shopper is in |
+| `pages[v].sections`, element `id`/`role`/`text`/`box` | 1.3 reader in layout mode, through `from_reader.page_from_observation`: `name = Section.id`, `label = heading`, `y = y_top`, `height = y_bottom - y_top`; element `text` is the accessible name (plus value for selects and inputs), `box = Element.box`. Ids are 1.3's `s-…`/`e-…`, never minted here. Sections may nest, as 1.3 makes them |
 | `pages[v].screenshot` (optional) | 1.2 harness (`PageHandle.raw`), keyed by the page's `obs_hash`, sized `width` x `height` px |
 | `pages[v].changed_ids`, `first_exposure_step` | 1.6: changed ids, and the step a shopper first sees one |
-| `crowd_id`, `seed`, `edit`, `page_version`, `page_hash` | 3.1 crowd: the same `seed` per persona across page versions |
+| `crowd_id`, `seed`, `edit`, `page_version`, `page_hash` | 3.1 crowd: the same `seed` per persona across page versions. `page_hash` names the page version (1.6 / 3.2), not the scroll-dependent `obs_hash` |
 
 Fork rule (3.2): on an edited page, `steps[:first_exposure_step]` must equal the baseline session of the same persona. `validate` warns when it does not.
 
@@ -40,5 +40,6 @@ once 2.4's episode logger exists.
 
 - Multi-page sessions: `url` per step is reserved. The viewer is single-page and ignores it.
 - Element id stability depends on 1.3's frozen format. Ids must match across page versions for unchanged elements.
-- A 1.3 Observation to `pages.json` adapter waits for `docs/reader.md`. Without a screenshot the viewer draws the page from sections and elements.
+- The adapter is tested on Observation shapes from `docs/reader.md`; it runs on real pages once `ecosim/world/page_reader.py` is merged. Without a screenshot, the replay draws a wireframe of the real layout at its true positions.
+- Sections without a heading show their `s-` id: 1.3 gives no other name for them.
 - `screenshot` must be a plain relative path to an image file (png, jpg, jpeg, webp, gif, avif): no scheme, drive letter, backslash or `..`. Numbers must be finite; `append_jsonl` refuses NaN and Infinity.
