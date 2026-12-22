@@ -8,16 +8,29 @@ What is frozen (everything that decides what the model sees or may output; stand
   FILES    whole files, hashed by content: prompts, state and action schemas, the page reader, the OPeRA page
            adapter and action mapping (history lines, ``can_go_back``), the persona sampler and its prior tables,
            the live shopper loop, the Test 2 goal list.
-  SYMBOLS  single functions inside files that also hold scoring code (``opera_replay.py``, ``llm_client.py``), so a
-           scorer fix after the freeze does not count as drift but a change to the prompt-building or request
-           code does.
+  SYMBOLS  single functions, classes, methods or module-level assignments (hashed by their source text) inside
+           files that also hold scoring or run code, so a scorer fix after the freeze does not count as drift but a
+           change to the prompt-building or request code does:
+           ``opera_replay.py``  the replay path from a sampled step to the request: the persona (``_persona``), the
+                                history lines (``_prompt_history``), the messages and schema (``prepare_step``,
+                                ``prepare_session``, ``Prepared``), the call (``call_step``, ``replay_step``);
+           ``llm_client.py``    the request body and what counts as a valid reply (``Config``, ``Client._post``,
+                                ``Client.complete``, ``validate``, ``_TYPES``) and the per-step seed (``stable_hash``);
+           ``transitions.py``   ``can_go_back`` (whether the live schema offers ``back``);
+           ``baseline.py``      ``_history_item`` (the history line of a replayed step in a forked session).
   SETTINGS constants read from source with ``ast`` (never imported): Test 1 ``MAX_TOKENS``, ``DECODE_SEED``,
-           ``CAP_TOKENS``; the shopper session defaults (temperature, max_tokens, max_steps); plus any
-           ``--model-setting`` you pass, e.g. ``qwen3-8b={"chat_template_kwargs":{"enable_thinking":false}}``.
+           ``PROMPT_VARIANT``, ``CAP_TOKENS``; the shopper session defaults and which of them a baseline pins
+           (``_DEFAULT_SESSION``, ``SESSION_KEYS``); the Test 2 ``PERSONA_SEED``; plus any ``--model-setting`` you
+           pass, e.g. ``qwen3-8b={"chat_template_kwargs":{"enable_thinking":false}}``.
+Every name in these lists must exist: a missing file, symbol or constant is an error (``freeze`` exits 2, ``verify``
+reports it as drift), never a silent skip. Not covered: the browser world (what a click does), the checker tier, and
+the run machinery around the calls (concurrency, resume, the prepared-prompt files, which carry their own fingerprint).
 ``freeze`` refuses when any of those files (or the files' directories' tracked/untracked changes) is dirty. It records
 the HEAD commit, so run it on the integrated ``main`` after the lead's merge (a merge that rewrites commits would
 change the hash). It does not edit docs/PREREGISTRATION.md; it prints the line for section 9.
-Test runners can call ``python3 tools/freeze_prompt.py verify`` first and refuse to start on a non-zero exit.
+Test runners can call ``python3 tools/freeze_prompt.py verify`` first and refuse to start on a non-zero exit, or load
+this file and call ``verify(root)``: the list of what drifted, empty when nothing did (``FreezeError`` when there is
+no readable freeze record).
 """
 from __future__ import annotations
 
@@ -43,13 +56,18 @@ FILES = [
 ]
 FILE_GLOBS = ["ecosim/profile/priors/*.json"]
 SYMBOLS = {
-    "ecosim/evaluation/opera_replay.py": ["prepare_step", "_prompt_history", "call_step"],
-    "ecosim/infrastructure/llm_client.py": ["Client.complete"],
+    "ecosim/evaluation/opera_replay.py": ["Prepared", "_persona", "_prompt_history", "prepare_step", "call_step",
+                                          "replay_step", "prepare_session"],
+    "ecosim/infrastructure/llm_client.py": ["stable_hash", "Config", "_TYPES", "validate", "Client._post",
+                                            "Client.complete"],
+    "ecosim/world/transitions.py": ["can_go_back"],
+    "ecosim/simulation/baseline.py": ["_history_item"],
 }
 CONSTANTS = {
     "ecosim/evaluation/opera_replay.py": ["MAX_TOKENS", "DECODE_SEED", "PROMPT_VARIANT"],
     "ecosim/profile/opera_adapter.py": ["CAP_TOKENS"],
-    "ecosim/simulation/baseline.py": ["_DEFAULT_SESSION"],
+    "ecosim/simulation/baseline.py": ["SESSION_KEYS", "_DEFAULT_SESSION"],
+    "ecosim/evaluation/test2.py": ["PERSONA_SEED"],
 }
 FROZEN_PATH = "docs/frozen_prompt.json"
 
@@ -76,19 +94,34 @@ def _file_list(root: Path) -> list[str]:
     return out
 
 
+def _names(n: ast.AST) -> list[str]:
+    """The names a statement binds: a def or class, or the plain targets of an assignment."""
+    if getattr(n, "name", None):
+        return [n.name]
+    targets = [n.target] if isinstance(n, ast.AnnAssign) else getattr(n, "targets", []) if isinstance(n, ast.Assign) else []
+    return [t.id for t in targets if isinstance(t, ast.Name)]
+
+
 def _find(tree: ast.AST, dotted: str):
     nodes = list(getattr(tree, "body", []))
     node = None
     for part in dotted.split("."):
-        node = next((n for n in nodes if getattr(n, "name", None) == part), None)
+        node = next((n for n in nodes if part in _names(n)), None)
         if node is None:
             return None
         nodes = list(getattr(node, "body", []))
     return node
 
 
+def _source(root: Path, rel: str) -> str:
+    p = root / rel
+    if not p.is_file():
+        raise FreezeError(f"missing prompt file: {rel}")
+    return p.read_text()
+
+
 def _symbol_hash(root: Path, rel: str, dotted: str) -> str:
-    src = (root / rel).read_text()
+    src = _source(root, rel)
     node = _find(ast.parse(src), dotted)
     if node is None:
         raise FreezeError(f"{rel}: symbol {dotted} not found")
@@ -104,9 +137,11 @@ def _constant(root: Path, rel: str, name: str):
             return known[node.id]
         if isinstance(node, ast.Dict):
             return {ev(k): ev(v) for k, v in zip(node.keys, node.values)}
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return [ev(e) for e in node.elts]
         return ast.literal_eval(node)
 
-    for n in ast.parse((root / rel).read_text()).body:
+    for n in ast.parse(_source(root, rel)).body:
         targets = [n.target] if isinstance(n, ast.AnnAssign) else getattr(n, "targets", [])
         for t in targets:
             if isinstance(getattr(t, "id", None), str) and getattr(n, "value", None) is not None:
@@ -162,17 +197,32 @@ def cmd_freeze(root: Path, model_settings: dict) -> int:
     return 0
 
 
-def cmd_verify(root: Path) -> int:
-    path = root / FROZEN_PATH
+def load_record(root: Path) -> dict:
+    """The freeze record. ``FreezeError`` when it is missing, not JSON, or not a record this tool wrote."""
+    path = Path(root) / FROZEN_PATH
     if not path.is_file():
-        print(f"DRIFT: {FROZEN_PATH} not found (run freeze)", file=sys.stderr)
-        return 1
-    rec = json.loads(path.read_text())
+        raise FreezeError(f"{FROZEN_PATH} not found (run freeze)")
+    try:
+        rec = json.loads(path.read_text())
+    except ValueError as e:
+        raise FreezeError(f"{FROZEN_PATH} is not JSON: {e}") from None
+    ok = isinstance(rec, dict) and all(isinstance(rec.get(k), dict) for k in ("files", "symbols", "settings")) \
+        and all(isinstance(rec.get(k), str) and rec[k] for k in ("commit", "content_hash"))
+    if not ok:
+        raise FreezeError(f"{FROZEN_PATH} is not a freeze record (commit, content_hash, files, symbols, settings)")
+    return rec
+
+
+def verify(root) -> list[str]:
+    """What drifted since the freeze: one line per file, symbol or setting that changed, was added to the tool's
+    lists or was removed from them, or that the tool names but the tree no longer has. Empty: nothing drifted.
+    ``FreezeError`` when there is no readable freeze record."""
+    root = Path(root)
+    rec = load_record(root)
     try:
         now = compute(root, rec["settings"].get("model_settings"))
     except FreezeError as e:
-        print(f"DRIFT: {e}", file=sys.stderr)
-        return 1
+        return [str(e)]
     bad = []
     for section in ("files", "symbols", "settings"):
         old, new = rec[section], now[section]
@@ -180,6 +230,16 @@ def cmd_verify(root: Path) -> int:
             if old.get(k) != new.get(k):
                 bad.append(f"{section[:-1] if section != 'settings' else 'setting'} {k}: "
                            f"{'changed' if k in old and k in new else 'added' if k in new else 'removed'}")
+    return bad
+
+
+def cmd_verify(root: Path) -> int:
+    try:
+        rec = load_record(root)
+    except FreezeError as e:
+        print(f"DRIFT: {e}", file=sys.stderr)
+        return 1
+    bad = verify(root)
     if bad:
         print("DRIFT since the freeze at commit " + rec["commit"][:12] + ":\n  " + "\n  ".join(bad), file=sys.stderr)
         return 1
