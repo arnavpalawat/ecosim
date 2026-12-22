@@ -14,7 +14,7 @@ Properties:
   * No store knowledge: the store supplies ``goals`` (strings, or dicts with optional
     ``price_hint`` USD and ``weight``).
   * Demographics (age band, region, shopping frequency, income band) are drawn straight from
-    the prior tables in ``ecosim/priors/*.json`` and are never resampled, so their marginals are
+    the prior tables in ``ecosim/profile/priors/*.json`` and are never resampled, so their marginals are
     exactly the tables'. Only the *dependent* block (Big Five, price sensitivity, patience, goal,
     budget) is redrawn when ``check`` rejects it.
 

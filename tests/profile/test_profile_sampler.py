@@ -1,4 +1,4 @@
-"""Tests for ecosim.personas (2.2).
+"""Tests for ecosim.profile.profile_sampler (2.2).
 
 Marginal tolerance: for a cell with prior share p and n draws, the standard error is
 sqrt(p(1-p)/n). We allow 4.5 SE (+0.002): a fixed-seed test, so this is not a flake guard but
@@ -11,7 +11,7 @@ from collections import Counter
 
 import pytest
 
-from ecosim import personas as P
+from ecosim.profile import profile_sampler as P
 
 N = 20_000
 GOALS = [
