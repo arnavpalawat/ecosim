@@ -10,6 +10,29 @@ Status: draft, 2026-12-22. Nothing below is built yet.
 
 ---
 
+## Package layout
+
+Mirrors ShopMind's package organisation (decision 0013): folders and module names only, no code or text copied.
+
+```
+ecosim/
+  world/           browser.py, store.py, page_reader.py, transitions.py, fork.py, variants.py   (1.1-1.6)
+  config/          action_config.py                                                             (1.4)
+  profile/         profile_sampler.py, priors/*.json, opera_loader.py, opera_adapter.py         (2.2, 5.1-5.3)
+  infrastructure/  llm_client.py, spend.py                                                      (2.1)
+  cognition/       mental_state.py, prompts.py                                                  (2.3)
+  policy/          llm_policy.py, prompts.py                                                    (2.5)
+  planning/        (placeholder, nothing assigned yet)
+  simulation/      episode_logger.py, orchestrator.py, baseline.py                              (2.4, 3.1, 3.2)
+  evaluation/      scorer.py, stopping.py, checker.py, opera_replay.py                          (3.3-3.5, 5.4-5.6)
+scripts/modal_vllm.py   ecosim_simulate.py (root CLI, 2.5)   stores/ (mock store files)   tools/ctx.py   tests/ (mirrors ecosim/)
+```
+
+Where we deliberately differ from ShopMind: we keep `pyproject.toml`, a `tests/` tree, the `stores/` mock-store
+directory, `tools/ctx.py`, and an `evaluation/` package that ShopMind does not have.
+
+---
+
 ## Decisions already made (from the design conversation)
 
 | Topic | Decision |
@@ -283,46 +306,46 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 ### 1.1 Mock store intake
 **Needs:** 0.3 · **Unblocks:** 1.6 · **Gate:** G1 · **Size:** S
 - **Goal:** load the user's mock stores as servable pages plus ground-truth facts.
-- **Deliverables:** `ecosim/stores/` with a loader, a facts JSON schema (products, prices, options, plans), and a local
+- **Deliverables:** `ecosim/world/store.py` with a loader, a facts JSON schema (products, prices, options, plans), and a local
   static server. A validator checks that every price and product in the facts appears on the page.
 - **Done when:** every mock store serves locally and passes the validator.
 - **Subagents:** none.
-- **Context:** Load: the mock store files. Claim: `ecosim/stores/`, `stores/`. Decide: the facts schema.
+- **Context:** Load: the mock store files. Claim: `ecosim/world/store.py`, `stores/`. Decide: the facts schema.
   Contract out: `load_store(name) -> Store(url, facts)`.
 
 ### 1.2 Browser harness
 **Needs:** 0.3 · **Unblocks:** 1.3 · **Size:** M
 - **Goal:** deterministic headless browsing.
-- **Deliverables:** `ecosim/browser.py` (Playwright Chromium). Fixed viewport, locale and timezone. Network blocked
+- **Deliverables:** `ecosim/world/browser.py` (Playwright Chromium). Fixed viewport, locale and timezone. Network blocked
   except the local store server. Animations disabled. One browser with many contexts.
 - **Done when:** the same page loaded twice gives an identical DOM snapshot; 50 parallel contexts run on one machine
   without errors (memory measured and noted).
 - **Subagents:** Researcher (current Playwright API for context isolation and blocking network requests).
-- **Context:** Load: —. Claim: `ecosim/browser.py`. Decide: viewport size (desktop first?).
+- **Context:** Load: —. Claim: `ecosim/world/browser.py`. Decide: viewport size (desktop first?).
   Contract out: `open_page(url) -> Page`, the determinism guarantees.
 
 ### 1.3 Page reader
 **Needs:** 1.2 · **Unblocks:** 1.4, 1.6, 5.3 · **Size:** L (critical path)
 - **Goal:** rendered page → text with layout notes. This is what a shopper "sees".
-- **Deliverables:** `ecosim/reader.py`. Sections in visual order; visible elements with **stable ids** (derived from
+- **Deliverables:** `ecosim/world/page_reader.py`. Sections in visual order; visible elements with **stable ids** (derived from
   DOM path and text, the same across runs); per element: role, text, size class, above/below the fold, contrast flag,
   visible or hidden. Hidden text is excluded. Output includes a viewport window (what's on screen now) and a token cap.
 - **Done when:** golden-file tests on each mock store pass; ids stay stable across reloads and across a neutral CSS
   edit; hidden elements never appear; output stays under the token cap.
 - **Subagents:** Implementer (reader core). Test writer (golden files + id-stability tests, from the spec). Reviewer.
-- **Context:** Load: the 1.2 contract. Claim: `ecosim/reader.py`, `tests/reader/`. Decide: the observation text format
+- **Context:** Load: the 1.2 contract. Claim: `ecosim/world/page_reader.py`, `tests/world/test_page_reader.py`. Decide: the observation text format
   (this is a **frozen interface**: 2.3, 5.3 and 6.1 depend on it). Contract out: `read(page) -> Observation(text, elements, viewport)`.
 
 ### 1.4 Action space + executor
 **Needs:** 1.3 · **Unblocks:** 1.5, 2.3, 5.2 · **Size:** M
 - **Goal:** the coarse actions a shopper can take, and their execution.
-- **Deliverables:** `ecosim/actions.py`: `click(id)`, `scroll_to(section)`, `search(text)`, `select_option(id, value)`,
+- **Deliverables:** `ecosim/config/action_config.py` (vocabulary) + `ecosim/world/transitions.py` (executor): `click(id)`, `scroll_to(section)`, `search(text)`, `select_option(id, value)`,
   `set_quantity(id, n)`, `back()`, `read()`, `leave()`. A legal-action list for each observation. The executor returns
   the next observation. Illegal actions are rejected without changing state.
 - **Done when:** tests pass for every action on the mock stores; an illegal action leaves the page unchanged; `leave`
   ends the session.
 - **Subagents:** Test writer (from the action spec).
-- **Context:** Load: the 1.3 contract. Claim: `ecosim/actions.py`. Decide: the **action vocabulary (frozen)**:
+- **Context:** Load: the 1.3 contract. Claim: `ecosim/config/action_config.py` (vocabulary) + `ecosim/world/transitions.py` (executor). Decide: the **action vocabulary (frozen)**:
   5.2 maps OPeRA onto it. Contract out: `legal_actions(obs)`, `execute(page, action) -> obs`.
 
 ### 1.5 Session fork
@@ -332,17 +355,17 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
   correct as long as 1.2 is deterministic.
 - **Done when:** replaying k actions reproduces the recorded observation at step k exactly.
 - **Subagents:** none.
-- **Context:** Load: the 1.2 and 1.4 contracts. Claim: `ecosim/fork.py`. Contract out: `resume(url, actions[:k]) -> page`.
+- **Context:** Load: the 1.2 and 1.4 contracts. Claim: `ecosim/world/fork.py`. Contract out: `resume(url, actions[:k]) -> page`.
 
 ### 1.6 Page variants + first-exposure detection
 **Needs:** 1.1, 1.3 · **Unblocks:** 3.1, 4.1 · **Size:** M
 - **Goal:** apply a JavaScript edit to make version B, and detect when a shopper first *sees* the edited part.
-- **Deliverables:** `ecosim/variants.py`. Edits are JS patch files applied at page load. A diff of the 1.3 element sets
+- **Deliverables:** `ecosim/world/variants.py`. Edits are JS patch files applied at page load. A diff of the 1.3 element sets
   gives the changed ids. The exposure check reports whether any changed id is in the current viewport window.
   An edit guard rejects hidden text, edits aimed at agents, and new numbers that aren't in the store's facts.
 - **Done when:** the changed ids are exact on test edits; the guard rejects a planted hidden-text edit and an invented price.
 - **Subagents:** Reviewer (focus: the guard can't be bypassed).
-- **Context:** Load: the 1.1 and 1.3 contracts. Claim: `ecosim/variants.py`. Decide: the edit file format.
+- **Context:** Load: the 1.1 and 1.3 contracts. Claim: `ecosim/world/variants.py`. Decide: the edit file format.
   Contract out: `apply(store, edit) -> url`, `changed_ids(A, B)`, `exposed(obs, ids)`.
 
 ---
@@ -352,58 +375,58 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 ### 2.1 Inference backend
 **Needs:** 0.3 · **Unblocks:** 2.5, 5.4, 6.3 · **Gate:** G2 · **Size:** M
 - **Goal:** fast, cheap, schema-enforced LLM calls.
-- **Deliverables:** `ecosim/llm.py`, a client for any OpenAI-compatible endpoint (model id from an environment
-  variable). `deploy/modal_vllm.py` serves Qwen3-30B-A3B-Instruct-2507 in FP8 on one GPU with prefix caching and
+- **Deliverables:** `ecosim/infrastructure/llm_client.py` + `ecosim/infrastructure/spend.py` + `scripts/modal_vllm.py`, a client for any OpenAI-compatible endpoint (model id from an environment
+  variable). `scripts/modal_vllm.py` serves Qwen3-30B-A3B-Instruct-2507 in FP8 on one GPU with prefix caching and
   schema-guided decoding. Every call logs tokens, latency and cost. The spend cap from G2 is enforced in code.
 - **Done when:** a smoke test returns schema-valid JSON; the second call with the same prefix shows a cache hit;
   throughput (tokens/s at batch size) is measured and recorded.
 - **Subagents:** Researcher (current Modal GPU prices, vLLM version, latest Qwen release; confirm the model choice
   before deploying).
-- **Context:** Load: the decisions table. Claim: `ecosim/llm.py`, `deploy/`. Decide: GPU type, max context length.
+- **Context:** Load: the decisions table. Claim: `ecosim/infrastructure/llm_client.py`, `ecosim/infrastructure/spend.py`, `scripts/modal_vllm.py`. Decide: GPU type, max context length.
   Contract out: `complete(messages, schema) -> (json, usage)`.
 
 ### 2.2 Persona sampler
 **Needs:** 0.3 · **Unblocks:** 2.3 · **Size:** M
 - **Goal:** realistic, internally consistent simulated people.
-- **Deliverables:** `ecosim/personas.py`. Schema: age band, income band, region, shopping frequency, price
+- **Deliverables:** `ecosim/profile/profile_sampler.py`. Schema: age band, income band, region, shopping frequency, price
   sensitivity, patience, Big Five, goal, optional budget. Sampled from public US census-style tables (sources cited in
   code). A consistency checker rejects incoherent combinations and resamples. Seeded and reproducible.
 - **Done when:** the same seed gives the same people; the marginal distributions match the source tables within
   tolerance; the checker rejects the planted incoherent cases.
 - **Subagents:** Researcher (public tables: age, income, online-shopping rates; with citations).
-- **Context:** Load: —. Claim: `ecosim/personas.py`, `data/priors/`. Decide: **persona schema (frozen)**; OPeRA's
+- **Context:** Load: —. Claim: `ecosim/profile/profile_sampler.py`, `ecosim/profile/priors/`. Decide: **persona schema (frozen)**; OPeRA's
   survey fields should map onto it (check against its dataset card in 5.1). Contract out: `sample(n, seed) -> [Persona]`.
 
 ### 2.3 Output schema + prompts
 **Needs:** 1.4, 2.2 · **Unblocks:** 2.4, 5.4, 6.2 · **Size:** M
 - **Goal:** the single call per step: persona + mental state + observation in, updated mental state + action out.
-- **Deliverables:** `ecosim/shopper/schema.py`: mental state = stage (explore / evaluate / compare / decide /
+- **Deliverables:** `ecosim/cognition/mental_state.py`: mental state = stage (explore / evaluate / compare / decide /
   confirm), beliefs (object, attribute, judgement, evidence, confidence), doubts, intention. The action is constrained
-  to the legal actions. `ecosim/shopper/prompt.py` holds the templates, ordered so the cacheable part comes first.
+  to the legal actions. `ecosim/cognition/prompts.py` holds the templates, ordered so the cacheable part comes first.
   Parsing, validation, and one retry on bad output.
 - **Done when:** schema tests pass; a prompt snapshot test passes; the cacheable prefix is the same across steps of one page.
 - **Subagents:** none (prompt design is the lead's job; it's a design decision).
-- **Context:** Load: the 1.4 and 2.2 contracts, the ShopMind notes (design only). Claim: `ecosim/shopper/`.
+- **Context:** Load: the 1.4 and 2.2 contracts, the ShopMind notes (design only). Claim: `ecosim/cognition/`, `ecosim/policy/`.
   Decide: the mental-state schema. Contract out: `step_io(persona, state, obs, legal) -> prompt`, `parse(json) -> (state, action)`.
 
 ### 2.4 Session logger
 **Needs:** 2.3 · **Unblocks:** 2.5, 3.3 · **Size:** S
 - **Goal:** one JSON record per session, the raw material for scoring and later training.
-- **Deliverables:** `ecosim/log.py`: persona, seed, page version, and per step: observation hash, mental state,
+- **Deliverables:** `ecosim/simulation/episode_logger.py`: persona, seed, page version, and per step: observation hash, mental state,
   action, tokens and latency; plus the outcome. Append-only JSONL. Schema version field.
 - **Done when:** round-trip tests pass; the schema is documented.
 - **Subagents:** none.
-- **Context:** Claim: `ecosim/log.py`. Decide: the log schema (frozen: 3.3 reads it). Contract out: `SessionLog`.
+- **Context:** Claim: `ecosim/simulation/episode_logger.py`. Decide: the log schema (frozen: 3.3 reads it). Contract out: `SessionLog`.
 
 ### 2.5 Shopper loop
 **Needs:** 2.1, 2.4 · **Unblocks:** 3.1 · **Size:** M
 - **Goal:** one simulated person shops one page from start to finish.
-- **Deliverables:** `ecosim/shopper/run.py`: observe → one call → act, until `leave`, add-to-cart or checkout, or the
+- **Deliverables:** `ecosim/policy/llm_policy.py` + `ecosim/policy/prompts.py` + root CLI `ecosim_simulate.py`: observe → one call → act, until `leave`, add-to-cart or checkout, or the
   step cap (~20). Logs every step.
 - **Done when:** 10 sessions on one mock store finish with valid logs; real tokens and seconds per step are measured.
   **These are the first real cost numbers**; update project.md with them.
 - **Subagents:** none.
-- **Context:** Load: the 2.1, 2.3 and 2.4 contracts. Claim: `ecosim/shopper/run.py`. Contract out:
+- **Context:** Load: the 2.1, 2.3 and 2.4 contracts. Claim: `ecosim/policy/llm_policy.py` + `ecosim/policy/prompts.py` + root CLI `ecosim_simulate.py`. Contract out:
   `run_session(persona, url, seed) -> SessionLog`, plus the measured cost per step.
 
 ---
@@ -413,32 +436,32 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 ### 3.1 Crowd runner
 **Needs:** 2.5, 1.6 · **Unblocks:** 3.2, 3.4, 3.5, 4.2, 4.4 · **Size:** M
 - **Goal:** many shoppers in parallel, with the **same personas and seeds** on A and B.
-- **Deliverables:** `ecosim/crowd.py` with a concurrency limit, retry on transient errors, resume after a crash
+- **Deliverables:** `ecosim/simulation/orchestrator.py` with a concurrency limit, retry on transient errors, resume after a crash
   (skip finished sessions), and a cost meter that stops at the cap.
 - **Done when:** a crowd of 50 runs on A and B; pairing is checked (same persona ids and seeds); a crash mid-run
   resumes without duplicating sessions.
 - **Subagents:** Reviewer (focus: races on the results file, duplicate runs, leaked browser contexts).
-- **Context:** Claim: `ecosim/crowd.py`. Contract out: `run_crowd(store, variants, n, seed) -> logs`.
+- **Context:** Claim: `ecosim/simulation/orchestrator.py`. Contract out: `run_crowd(store, variants, n, seed) -> logs`.
 
 ### 3.2 Baseline reuse + fork at exposure
 **Needs:** 3.1, 1.5 · **Unblocks:** 4.3 · **Size:** M
 - **Goal:** record each page's baseline crowd once. For an edit, re-run only from the step where each shopper first
   sees the edited part.
-- **Deliverables:** `ecosim/baseline.py`. A baseline cache keyed by store, page hash and seed. For each session, find
+- **Deliverables:** `ecosim/simulation/baseline.py`. A baseline cache keyed by store, page hash and seed. For each session, find
   the first-exposure step (1.6), resume (1.5), and continue on B. Shoppers never exposed are copied unchanged.
 - **Done when:** results match a full re-run on a test edit (same seeds); the saving in calls is measured.
 - **Subagents:** Test writer (equivalence test: fork result vs full re-run).
-- **Context:** Load: the 1.5 and 1.6 contracts. Claim: `ecosim/baseline.py`. Decide: cache invalidation rules.
+- **Context:** Load: the 1.5 and 1.6 contracts. Claim: `ecosim/simulation/baseline.py`. Decide: cache invalidation rules.
   Contract out: `compare(store, edit, n) -> paired logs`.
 
 ### 3.3 Scorer
 **Needs:** 2.4 · **Unblocks:** 3.4, 4.2, 4.4 · **Size:** M
 - **Goal:** turn logs into funnel numbers and an A vs B verdict.
-- **Deliverables:** `ecosim/score.py`: engaged, first step, add-to-cart, leave by section, steps to first step;
+- **Deliverables:** `ecosim/evaluation/scorer.py`: engaged, first step, add-to-cart, leave by section, steps to first step;
   paired differences with bootstrap CIs. Implements the 0.4 definitions exactly.
 - **Done when:** tests on synthetic logs with known answers pass, including CI coverage checked by simulation.
 - **Subagents:** Test writer (synthetic logs with known effects, written from the 0.4 definitions).
-- **Context:** Load: the 0.4 metric definitions, the 2.4 log schema. Claim: `ecosim/score.py`. Contract out: `score(logs) -> Report`.
+- **Context:** Load: the 0.4 metric definitions, the 2.4 log schema. Claim: `ecosim/evaluation/scorer.py`. Contract out: `score(logs) -> Report`.
 
 ### 3.4 Sequential stopping
 **Needs:** 3.1, 3.3, 0.4 · **Unblocks:** 4.3 · **Size:** S
@@ -446,7 +469,7 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Deliverables:** the stopping rule from 0.4 (alpha spending across batches), wired into the crowd runner.
 - **Done when:** a simulation with zero true effect keeps the false-positive rate ≤ alpha.
 - **Subagents:** none.
-- **Context:** Load: 0.4. Claim: `ecosim/stopping.py`. Contract out: the `stop_after` option on `run_crowd`.
+- **Context:** Load: 0.4. Claim: `ecosim/evaluation/stopping.py`. Contract out: the `stop_after` option on `run_crowd`.
 
 ### 3.5 Checker tier
 **Needs:** 3.1 · **Unblocks:** 4.5 · **Gate:** G5 · **Size:** S
@@ -454,7 +477,7 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Deliverables:** about 10% of sessions re-run on the checker model; agreement metrics on action type and outcome.
 - **Done when:** an agreement report exists for one crowd.
 - **Subagents:** none.
-- **Context:** Load: the G5 decision. Claim: `ecosim/checker.py`. Contract out: `check(logs, frac) -> agreement`.
+- **Context:** Load: the G5 decision. Claim: `ecosim/evaluation/checker.py`. Contract out: `check(logs, frac) -> agreement`.
 
 ---
 
@@ -511,16 +534,16 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
   and a licence label on every derived artifact.
 - **Done when:** the loader counts match the card (692 sessions, 51 users, ~28.9k steps); the user split from 0.4 is fixed.
 - **Subagents:** Researcher (the dataset card: files, sizes, fields, licence wording).
-- **Context:** Claim: `ecosim/opera/`, `data/opera/` (gitignored). Decide: the user split. Contract out: `load_sessions(split)`.
+- **Context:** Claim: `ecosim/profile/opera_loader.py`, `data/opera/` (gitignored). Decide: the user split. Contract out: `load_sessions(split)`.
 
 ### 5.2 OPeRA → our action vocabulary
 **Needs:** 5.1, 1.4 · **Unblocks:** 5.4, 6.1 · **Size:** M
 - **Goal:** express real human actions in our coarse actions.
-- **Deliverables:** `ecosim/opera/actions.py` and a documented mapping table, with coverage stats (share of actions
+- **Deliverables:** `ecosim/profile/opera_adapter.py` and a documented mapping table, with coverage stats (share of actions
   mapped, unmapped kinds listed).
 - **Done when:** ≥95% of steps map, or the gap is reported to the user before going on.
 - **Subagents:** Reviewer (are the mapping choices defensible?).
-- **Context:** Load: the 1.4 vocabulary. Claim: `ecosim/opera/actions.py`. Decide: the mapping. Contract out: `map_action(raw) -> Action`.
+- **Context:** Load: the 1.4 vocabulary. Claim: `ecosim/profile/opera_adapter.py`. Decide: the mapping. Contract out: `map_action(raw) -> Action`.
 
 ### 5.3 OPeRA pages → our page-reader format
 **Needs:** 5.1, 1.3 · **Unblocks:** 5.4, 6.1 · **Size:** L
@@ -529,15 +552,15 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
   ids matched to the recorded action targets.
 - **Done when:** ≥90% of recorded click targets resolve to a reader element id, or the gap is reported.
 - **Subagents:** Implementer (conversion). Test writer (target-resolution tests).
-- **Context:** Load: the 1.3 contract. Claim: `ecosim/opera/pages.py`. Contract out: `observation(step) -> Observation`.
+- **Context:** Load: the 1.3 contract. Claim: `ecosim/profile/opera_adapter.py`. Contract out: `observation(step) -> Observation`.
 
 ### 5.4 Replay harness
 **Needs:** 5.2, 5.3, 2.3, 2.1 · **Unblocks:** 5.5 · **Size:** M
 - **Goal:** for each recorded step, ask the model what the person did next, given their **real** history.
-- **Deliverables:** `ecosim/opera/replay.py`: persona from the survey, ~10 samples per step for top-k and calibration,
+- **Deliverables:** `ecosim/evaluation/opera_replay.py`: persona from the survey, ~10 samples per step for top-k and calibration,
   all metrics from 0.4.
 - **Done when:** a dry run on 50 tuning-user steps produces every metric.
-- **Context:** Load: 0.4, the 2.3 contract. Claim: `ecosim/opera/replay.py`. Contract out: `replay(model, steps) -> metrics`.
+- **Context:** Load: 0.4, the 2.3 contract. Claim: `ecosim/evaluation/opera_replay.py`. Contract out: `replay(model, steps) -> metrics`.
 
 ### 5.5 Baselines
 **Needs:** 5.4 · **Unblocks:** 5.6 · **Size:** S
