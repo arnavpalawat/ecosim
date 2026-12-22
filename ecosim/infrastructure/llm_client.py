@@ -156,8 +156,9 @@ class Client:
     # -- public ------------------------------------------------------------------------------------
     def complete(self, messages: list[dict], schema: dict, *, max_tokens: int, temperature: float = 0.0,
                  name: str = "response", meter: Any = None, allocation: str | None = None,
-                 est_prompt_tokens: int | None = None) -> tuple[dict, Usage]:
-        """Schema-constrained chat completion. If ``meter`` and ``allocation`` are given (a ``spend.Meter``), the
+                 est_prompt_tokens: int | None = None, seed: int | None = None) -> tuple[dict, Usage]:
+        """Schema-constrained chat completion. ``seed`` (when not None) is sent as the OpenAI-compatible ``seed``
+        field, for reproducible sampling (2.5). If ``meter`` and ``allocation`` are given (a ``spend.Meter``), the
         call reserves its worst-case cost first (raises ``BudgetExceeded`` before any request is sent) and then
         settles the real usage."""
         res = None
@@ -176,6 +177,8 @@ class Client:
                     "response_format": {"type": "json_schema",
                                         "json_schema": {"name": name, "schema": schema, "strict": True}},
                 }
+                if seed is not None:
+                    body["seed"] = seed
                 resp, secs = self._post(body)
                 u = resp.get("usage") or {}
                 det = u.get("prompt_tokens_details") or {}

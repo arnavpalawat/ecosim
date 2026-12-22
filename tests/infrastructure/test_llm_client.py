@@ -81,6 +81,15 @@ def test_schema_passthrough_and_usage(fake):
     assert f.auth[0] == f"Bearer {KEY}"
 
 
+def test_seed_sent_only_when_given(fake):
+    f = fake()
+    client(f).complete([], SCHEMA, max_tokens=5)
+    client(f).complete([], SCHEMA, max_tokens=5, seed=0)
+    client(f).complete([], SCHEMA, max_tokens=5, seed=1234)
+    assert "seed" not in f.requests[0][1]
+    assert f.requests[1][1]["seed"] == 0 and f.requests[2][1]["seed"] == 1234
+
+
 def test_no_auth_header_without_key(fake):
     f = fake()
     client(f, key=None).complete([], SCHEMA, max_tokens=5)
