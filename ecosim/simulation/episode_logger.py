@@ -16,7 +16,9 @@ Records are plain dicts made of JSON types only. No raw page text is stored: obs
 Choices where the spec leaves room (all recorded in the handoff)
 -----------------------------------------------------------------
 * ``usage`` totals cover the steps this session actually ran: all steps, or for a fork the steps from
-  ``forked_from.step`` on (copied steps were paid for by the baseline session). ``calls`` is the sum of ``attempts``.
+  ``forked_from.step`` on (copied steps were paid for by the baseline session). ``calls`` is the sum of ``attempts``, and a step's
+  ``attempts`` counts HTTP calls to the model server (the client's own retry after invalid JSON counts), not the
+  session loop's attempts (docs/session.md, ecosim/policy/llm_policy.py).
   ``usd`` comes from ``finish(usd=...)`` because the logger knows no prices.
 * ``reached_checkout`` is ``end == "checkout"`` (the session loop ends a session the moment the shopper reaches the
   checkout page, so the last step's click is what got there).

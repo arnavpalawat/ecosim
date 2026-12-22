@@ -6,7 +6,29 @@ them runs on page version A and version B, and the scorer says which version doe
 The MVP is **prompting only** (no training). Imitation learning (a LoRA) is Phase 6 and runs only if the measurements
 call for it.
 
-Status: draft, 2026-12-22. Nothing below is built yet.
+## Status (2026-12-22)
+
+Derived from the repo (code, `results/`, `git log`, `ctx brief`). **`docs/PREREGISTRATION.md` is the authority** for
+every number, metric, budget and decision rule; this plan does not repeat its detail, and where the two differ the
+pre-registration wins (it was approved by the human and has amendments A1-A5 in section 9).
+
+| Micro-phases | State |
+|---|---|
+| Phase 0 (0.1-0.4) | Done |
+| Phase 1 (1.1-1.6) | Done |
+| 2.1-2.4 | Done |
+| 2.5 Shopper loop | Built. First smoke test (10 shoppers, `results/2.5-smoke.md`): mechanically fine, but all 10 looped on scrolling to the step cap. Root cause (page text did not show section ids; scrolling was not legal in static mode) fixed in the reader and actions; shopper memory is being wired; real behaviour checks pending |
+| 3.1-3.5 | Built. Review fixes for the Test 2 runner and scorer are in flight |
+| 4.1 Test-page suite | Done |
+| 4.2-4.4 | Test 2 runner built, **not run** |
+| 5.1-5.5 | Done |
+| 5.6 Model comparison + pick | Not run |
+| Phase 6 | Not started (only if the measurements call for it) |
+| Phase 7 | Outline only |
+
+No pre-registered test has run. Model spend so far is $0.73 of the $20 cap for Phases 4 and 5 (pre-registration §0).
+Numbers the plan's body predates: 54 OPeRA users (10 tuning, 44 test; A1), Test 1 page cap 8,000 tokens (the live
+simulator keeps 4,000; A3 amendment on the cap), six scored Test 1 action types (A4), $20 total budget (§0).
 
 ---
 
@@ -24,8 +46,8 @@ ecosim/
   policy/          llm_policy.py, prompts.py                                                    (2.5)
   planning/        (placeholder, nothing assigned yet)
   simulation/      episode_logger.py, orchestrator.py, baseline.py                              (2.4, 3.1, 3.2)
-  evaluation/      scorer.py, stopping.py, checker.py, opera_replay.py                          (3.3-3.5, 5.4-5.6)
-scripts/modal_vllm.py   ecosim_simulate.py (root CLI, 2.5)   stores/ (mock store files)   tools/ctx.py   tests/ (mirrors ecosim/)
+  evaluation/      scorer.py, stats.py, stopping.py, checker.py, test2.py, opera_replay.py, baselines.py (3.3-3.5, 4.2, 5.4-5.5)
+scripts/modal_vllm.py, modal_vllm_checker.py   root CLIs: ecosim_simulate.py (2.5), ecosim_test2.py (4.2), ecosim_replay.py (5.4)   stores/ (mock store files)   tools/ctx.py   tests/ (mirrors ecosim/)
 ```
 
 Where we deliberately differ from ShopMind: we keep `pyproject.toml`, a `tests/` tree, the `stores/` mock-store
@@ -53,8 +75,9 @@ directory, `tools/ctx.py`, and an `evaluation/` package that ShopMind does not h
 - **No writes to live stores.** Mock stores and local copies only.
 - **No secrets** in code, commits or logs. Keys come from environment variables only.
 - **Edits must be visible to humans:** no hidden text aimed at agents, no invented facts (Legible's rule).
-- **Git:** one branch per phase (`phase-N/<slug>`), **one commit per micro-phase**, imperative commit messages.
-  Don't push or open PRs unless asked.
+- **Git:** the merge queue in `AGENTS.md` (Git section) is the rule: a branch per lane in its own worktree, a commit per
+  small working feature (imperative messages ending with the micro-phase id), run only the tests for the code you touched,
+  push to your own branch (never `main`), and the lead integrates. Don't open PRs unless asked.
 - **Stop and report to the user at the end of each phase**, and at every gate (G1–G5).
 
 ## Gates (user decisions that block work)
@@ -289,8 +312,8 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 **Needs:** 0.3 · **Unblocks:** 3.4, 5.1 · **Size:** S
 - **Goal:** fix the metrics, baselines, splits, stopping rules and decision rules **before** any model runs.
 - **Deliverables:** `docs/PREREGISTRATION.md`:
-  - **Test 1 (OPeRA):** action-type accuracy averaged per type (primary), exact match, leave/buy recall, top-k
-    calibration, invalid-output rate; baselines; split of ~10 tuning users and ~41 test users; CIs by bootstrapping users.
+  - **Test 1 (OPeRA):** macro recall over the scored action types (primary; Test 1 scores six types, A4), exact match, leave/buy recall, top-k
+    calibration, invalid-output rate; baselines; split of 10 tuning users and 44 test users (54 OPeRA users in the files; pre-registration A1); CIs by bootstrapping users.
   - **Test 2 (mock stores):** A/A false-alarm rate ≤5%; sensitivity and invariance pass rules; equivalence margin ±3 pts.
   - **Stopping:** sequential stopping rule.
   - **Decision rule:** the cheapest model within the best model's CI that also passes Test 2.
@@ -532,7 +555,8 @@ Each micro-phase below lists its **Load** (beyond the standard brief), **Claim**
 - **Deliverables:** before asking for G3, a Researcher reads the dataset card and lists file names and sizes. After
   the OK: download into its own empty directory, read only as data (Python `-I`, nothing executed from it). A loader,
   and a licence label on every derived artifact.
-- **Done when:** the loader counts match the card (692 sessions, 51 users, ~28.9k steps); the user split from 0.4 is fixed.
+- **Done when:** the loader counts match the card (692 sessions, ~28.9k steps; 54 users, where the card says 51); the
+  user split from 0.4 is fixed.
 - **Subagents:** Researcher (the dataset card: files, sizes, fields, licence wording).
 - **Context:** Claim: `ecosim/profile/opera_loader.py`, `data/opera/` (gitignored). Decide: the user split. Contract out: `load_sessions(split)`.
 

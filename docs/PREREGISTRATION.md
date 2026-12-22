@@ -1,6 +1,6 @@
 # Pre-registration: ecosim shopper simulator (MVP)
 
-Status: **DRAFT v3, awaiting the human's approval** (micro-phase 0.4). v2 addressed an adversarial review of v1
+Status: **v3, approved by the human (2026-12-22)** (micro-phase 0.4). v2 addressed an adversarial review of v1
 (statistical and forking-path issues). v3 fits everything under the human's budget (§0). Once approved, this file is frozen at its commit. Later changes go in §9,
 **committed before the run they affect**, and every result records the commit hash it ran under.
 
