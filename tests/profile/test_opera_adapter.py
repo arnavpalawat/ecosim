@@ -151,5 +151,5 @@ def test_real_data_resolution_rate_sanity():
     assert ok / n >= REAL_RESOLVED_MIN and found / n >= REAL_FOUND_MIN
 
 
-REAL_RESOLVED_MIN = 0.0
-REAL_FOUND_MIN = 0.0
+REAL_RESOLVED_MIN = 0.42  # measured 0.441 on the first 20 sessions, minus 2 points
+REAL_FOUND_MIN = 0.677  # resolved + cut + duplicate: measured 0.697
