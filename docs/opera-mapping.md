@@ -68,8 +68,18 @@ submit is one `search` step on its first row. A segment of only box clicks is `c
 A **button or link** whose accessible name (whitespace collapsed, case-insensitive) contains one of: `add to cart` /
 `basket` / `bag` / `trolley`, `buy now`, `buy it now`, `checkout`, `check out`, `place (your) order`, `set up now`,
 `set up subscription`; or starts with `subscribe`; or is a **button** named exactly `Submit`. Nothing else: no store
-facts, no href, no page context. A predicted `click` is `click_purchase` if its target satisfies the rule, else
-`click_other`. Checked on every resolvable click target: `results/5.2-opera-mapping.md` section 3. The rule was fixed from
+facts, no href, no page context. A predicted `click` is typed by **one rule** (`opera_actions.click_type`):
+`click_purchase` if its target satisfies this rule, else `search` if it is a search control (a text box whose name says
+"search", or a button named exactly `Go` or `Search`), else `click_other`. The truth types OPeRA's `search` clicks (the box,
+the Go button, a suggested term) as `search`, because a search is one step (A4); a model's click on the same box or button
+must be typed the same way, or a right action scores wrong. Measured on the 10 tuning users (counts only, whole step pool,
+777 click and typing steps): all 168 recorded `search` clicks that resolve to an element are a "Search ..." text box or
+the `Go` button, and no other click type resolves to either; 131 of the 154 truth `search` steps begin on a resolvable
+search control (88 typing rows, 43 box or `Go` clicks), 22 on a suggested term the reader does not list (only the `search`
+action can hit them), and 1 has no page. Not symmetric, by design: 5 truth `click_other` steps are a lone box-focus click
+(no typing, no submit), which the rule types `search`. For purchase the same check gives 67 of 76 purchase steps
+resolved and typed `click_purchase`, 9 with no element (the ceiling), and 7 price-filter `Submit` buttons typed
+`click_purchase` (false positives, as A4 says). Checked on every resolvable click target: `results/5.2-opera-mapping.md` section 3. The rule was fixed from
 commerce vocabulary plus the `Submit` quirk found on tuning users; the table includes test users.
 
 Known limits: 12% of true purchase clicks have no element in our observations (the page reader does not list them), so
@@ -92,9 +102,10 @@ Recorded actions before row `upto_step` (a `MappedStep.index`; the leave step's 
 |---|---|---|
 | click, target resolves (resolved, duplicate or cut) | `click(target=id)` | the element's role and name |
 | click, no resolvable target | `click(target=None)` | placeholder role by click type (`button` for purchase, quantity, review, product_option; else `link`), name `""` |
+| click with no name (either row above) | as above | the replay prompt says what it was: `click unnamed product option`, `click unnamed review or rating control`, ... (`opera_actions.unnamed_phrase`) |
 | search segment | `search(text=typed text)` | `textbox`, the box's name if resolved |
-| scroll | `scroll_to(target=None)` | `section`, `detail` = direction and pixels |
+| scroll | `scroll_to(target=None)` | `page`, `detail` = direction and pixels; the prompt line reads `scroll_to page "down 300px"` |
 | back | `back` | none |
 
 Tab switches and page loads are left out. A search whose text is not recorded (a suggested-term click with no typing)
-has text `""`; check `detail["text_known"]`.
+has `text=None` (the prompt line shows no `= ""`); check `detail["text_known"]`.

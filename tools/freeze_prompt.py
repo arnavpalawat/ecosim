@@ -47,7 +47,7 @@ SYMBOLS = {
     "ecosim/infrastructure/llm_client.py": ["Client.complete"],
 }
 CONSTANTS = {
-    "ecosim/evaluation/opera_replay.py": ["MAX_TOKENS", "DECODE_SEED"],
+    "ecosim/evaluation/opera_replay.py": ["MAX_TOKENS", "DECODE_SEED", "PROMPT_VARIANT"],
     "ecosim/profile/opera_adapter.py": ["CAP_TOKENS"],
     "ecosim/simulation/baseline.py": ["_DEFAULT_SESSION"],
 }

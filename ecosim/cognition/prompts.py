@@ -2,7 +2,8 @@
 
     step_schema(obs, *, can_go_back) -> dict                       state (first) + action, no extra properties
     parse_step(json_or_dict) -> (MentalState, Action)               raises StepOutputError
-    build_messages(obs, persona, history, prev_state, *, variant)   OpenAI-style messages
+    build_messages(obs, persona, history, prev_state, *, variant, prompt_variant)   OpenAI-style messages
+    system_text(variant, prompt_variant) -> str                     the system message of one combination
     render_persona(persona | None) -> str
     HistoryItem                                                     one past step, built by 2.5 / 5.4
 
@@ -16,6 +17,20 @@ Message layout (variant "full"; the cacheable prefix is messages[0] and messages
 The page has its own message, so "identical up to the persona block" is simply ``messages[:2]`` being equal.
 The "no_persona" variant drops the persona block from [2] and the one persona rule from the system text, nothing
 else. Standard library only (the executor is not imported: callers pass ``HistoryItem``s).
+
+PROMPT VARIANTS (``prompt_variant``; docs/prompt-dev.md). Candidates for the OPeRA replay prompt, tried on the tuning
+users before the Test 1 freeze. The default, ``"control"``, is the prompt above, byte for byte: nothing changes for the
+live session or for any caller that does not pass the parameter. Each other name changes only what is listed here.
+
+    static_page    system text only: four lines that describe a live viewport or a carried state (neither exists when
+                   the page is shown whole and each step is predicted alone) are replaced by lines that are true there
+    action_guide   system text only: one added line that says what each action type means (the JSON schema
+                   constrains the reply but is never shown to the model)
+    scroll_runs    "So far" only: a run of two or more scrolls in a row is one line with a count and the distance
+    replay         all three together
+
+A variant reads the same arguments as the control (the page, the persona, the past steps), so it can use nothing about
+the step being predicted or anything after it.
 """
 
 from __future__ import annotations
@@ -29,6 +44,7 @@ from ecosim.config.action_config import Action, action_schema
 __all__ = [
     "HistoryItem", "SeenTracker", "SYSTEM_TEXT", "SYSTEM_TEXT_NO_PERSONA", "INSTRUCTION", "NO_PERSONA_LINE", "MAX_HISTORY",
     "step_schema", "parse_step", "build_messages", "render_persona", "render_history", "StepOutputError",
+    "PROMPT_VARIANTS", "system_text",
 ]
 
 MAX_HISTORY = 6
@@ -40,10 +56,30 @@ _PERSONA_RULE = (
     "they keep going."
 )
 
-_SYSTEM_LINES = [
+_INTRO = (
     "You simulate one person shopping in an online store. Each turn you are shown the page as text, what the person "
     "has done so far, and what they were thinking last. You decide what this particular person would realistically "
-    "do next, and what they now think.",
+    "do next, and what they now think."
+)
+_LAYOUT_RULE = (
+    "- You can only act on elements that are listed on the page. Each section starts with a line like "
+    "\"--- [s-1a2b3c4d] Title [below]\". A section marked [below] or [above] is not on screen yet: use scroll_to "
+    "with the id in square brackets on that line to bring it into view."
+)
+_SEEN_RULE = (
+    "- What is on screen (sections marked [in view]) has already been read: record what was found as beliefs and "
+    "plan what comes after. Don't scroll back to a section you have already looked at unless you need to use "
+    "something in it, and don't repeat an action that changed nothing. Once you've seen what this person would want "
+    "to see, make the decision they would make: choose options and add to cart, look at something else, or leave."
+)
+_UPDATE_RULE = (
+    "- Update the state every turn: record what you just learned as beliefs with their evidence, drop doubts that "
+    "are now answered, and write a new intention: what they do next, having read what is on screen. "
+    "Don't repeat an intention you've already carried out."
+)
+
+_SYSTEM_LINES = [
+    _INTRO,
     "",
     "Rules:",
     "- Act as this person, not as an ideal shopper. Choose what they would realistically do next, not what would be "
@@ -53,20 +89,13 @@ _SYSTEM_LINES = [
     "costs too much, they cannot find what they need, or they are done.",
     "- Use only what is shown in the page text. Do not assume prices, features, stock, shipping or policies that "
     "are not shown.",
-    "- You can only act on elements that are listed on the page. Each section starts with a line like "
-    "\"--- [s-1a2b3c4d] Title [below]\". A section marked [below] or [above] is not on screen yet: use scroll_to "
-    "with the id in square brackets on that line to bring it into view.",
-    "- What is on screen (sections marked [in view]) has already been read: record what was found as beliefs and "
-    "plan what comes after. Don't scroll back to a section you have already looked at unless you need to use "
-    "something in it, and don't repeat an action that changed nothing. Once you've seen what this person would want "
-    "to see, make the decision they would make: choose options and add to cart, look at something else, or leave.",
+    _LAYOUT_RULE,
+    _SEEN_RULE,
     "- Never enter personal or payment details.",
     "- The state comes first. The stage is where the person is: explore, evaluate, compare, decide or confirm. "
     "Beliefs are short judgements about things on the page, each with the evidence for it. Doubts are what they are "
     "unsure about. The intention says what they are about to do and why. Then give the action.",
-    "- Update the state every turn: record what you just learned as beliefs with their evidence, drop doubts that "
-    "are now answered, and write a new intention: what they do next, having read what is on screen. "
-    "Don't repeat an intention you've already carried out.",
+    _UPDATE_RULE,
     "- Return only the JSON object, with no other text.",
 ]
 
@@ -74,6 +103,61 @@ SYSTEM_TEXT = "\n".join(_SYSTEM_LINES)
 SYSTEM_TEXT_NO_PERSONA = "\n".join(l for l in _SYSTEM_LINES if l is not _PERSONA_RULE)
 
 _VARIANTS = ("full", "no_persona")
+
+# ---- prompt variants (docs/prompt-dev.md). "control" is the text above, unchanged.
+
+PROMPT_VARIANTS = ("control", "static_page", "action_guide", "scroll_runs", "replay")
+
+# static_page: the same four rules, rewritten for a page shown whole with no carried state (OPeRA replay).
+_STATIC_LINES = {
+    _INTRO: (
+        "You simulate one person shopping in an online store. Each turn you are shown the page as text and what the "
+        "person has done so far. You decide what this particular person would realistically do next, and what they "
+        "now think."
+    ),
+    _LAYOUT_RULE: (
+        "- You can only act on elements that are listed on the page. The page is listed from the top down, not only "
+        "the part on the person's screen, and you are not told which part they are looking at. Each section starts with a line like "
+        "\"--- [s-1a2b3c4d] Title\". Use scroll_to with the id in square brackets on that line when the person would "
+        "scroll on to that part of the page."
+    ),
+    _SEEN_RULE: (
+        "- You are not told which sections the person has already looked at. Judge from what they have done so far "
+        "whether they would keep scrolling, or have seen enough to make the decision they would make: choose options "
+        "and add to cart, look at something else, or leave."
+    ),
+    _UPDATE_RULE: (
+        "- No earlier state is given. Write the state from what the person has done so far and what the page shows: "
+        "beliefs with their evidence, what they are still unsure about, and an intention for the next action."
+    ),
+}
+
+# action_guide: one line, placed after the rule about listed elements. It names every action type the schema allows.
+_ACTION_GUIDE = (
+    "- The action has one type. click: press a listed link, button, checkbox or radio (target is its id). "
+    "select_option: choose a value in a listed select (target and value). set_quantity: change a listed number box "
+    "(target and value). search: type words into a listed text box and submit them (target and text). scroll_to: "
+    "move to another section of the page (target is the section id). back: return to the previous page, when there "
+    "is one. read: stay where they are and keep reading. leave: stop shopping in this store."
+)
+
+
+def system_text(variant: str = "full", prompt_variant: str = "control") -> str:
+    """The system message for one (variant, prompt_variant). ``("full", "control")`` is ``SYSTEM_TEXT``."""
+    if variant not in _VARIANTS:
+        raise ValueError(f"variant must be one of {list(_VARIANTS)}, got {variant!r}")
+    if prompt_variant not in PROMPT_VARIANTS:
+        raise ValueError(f"prompt_variant must be one of {list(PROMPT_VARIANTS)}, got {prompt_variant!r}")
+    static = prompt_variant in ("static_page", "replay")
+    guide = prompt_variant in ("action_guide", "replay")
+    out = []
+    for line in _SYSTEM_LINES:
+        if line is _PERSONA_RULE and variant != "full":
+            continue
+        out.append(_STATIC_LINES.get(line, line) if static else line)
+        if guide and line is _LAYOUT_RULE:
+            out.append(_ACTION_GUIDE)
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- schema and parsing
@@ -190,12 +274,15 @@ def render_persona(persona) -> str:
 @dataclass(frozen=True)
 class HistoryItem:
     """One past step. ``target_role`` / ``target_name`` / ``navigated`` mirror the executor's ``StepInfo``;
-    ``new_title`` is the title of the page it landed on, when it navigated."""
+    ``new_title`` is the title of the page it landed on, when it navigated. ``scroll_px`` is how far a scroll moved,
+    in pixels, positive for down (OPeRA replay records it; the live session does not): only the ``scroll_runs``
+    rendering reads it."""
     action: Action
     target_role: str | None = None
     target_name: str | None = None
     navigated: bool = False
     new_title: str | None = None
+    scroll_px: int | None = None
 
 
 def _history_line(n: int, h: HistoryItem) -> str:
@@ -215,17 +302,39 @@ def _history_line(n: int, h: HistoryItem) -> str:
     return line
 
 
-def render_history(history) -> str:
-    """The last ``MAX_HISTORY`` steps, oldest first, numbered by position in the whole history."""
+def _run_line(first: int, run: list) -> str:
+    """One line for ``run``, two or more scrolls in a row that start at step ``first``. The distance is given only
+    when every scroll in the run recorded one."""
+    line = f"{first}-{first + len(run) - 1}. scrolled {len(run)} times in a row"
+    px = [getattr(h, "scroll_px", None) for h in run]
+    if all(isinstance(p, int) and not isinstance(p, bool) for p in px):
+        down, up = sum(p for p in px if p > 0), -sum(p for p in px if p < 0)
+        parts = ([f"{down:,}px down"] if down else []) + ([f"{up:,}px up"] if up else [])
+        if parts:
+            line += ": " + ", ".join(parts)
+    return line
+
+
+def render_history(history, *, collapse_scrolls: bool = False) -> str:
+    """The last ``MAX_HISTORY`` lines, oldest first, numbered by position in the whole history. One line is one step.
+    With ``collapse_scrolls`` (the ``scroll_runs`` prompt variant) two or more ``scroll_to`` steps in a row are one
+    line, so the same number of lines reaches further back."""
     items = list(history or [])
     if not items:
         return "So far: (nothing yet)"
-    skipped = max(0, len(items) - MAX_HISTORY)
+    groups: list[tuple[int, list]] = []  # (number of the first step, the steps on this line)
+    for i, h in enumerate(items):
+        if collapse_scrolls and h.action.type == "scroll_to" and groups and groups[-1][1][-1].action.type == "scroll_to":
+            groups[-1][1].append(h)
+        else:
+            groups.append((i + 1, [h]))
+    shown = groups[-MAX_HISTORY:]
+    skipped = shown[0][0] - 1
     lines = ["So far:"]
     if skipped:
         lines.append(f"(… {skipped} earlier steps)")
-    for i in range(skipped, len(items)):
-        lines.append(_history_line(i + 1, items[i]))
+    for first, run in shown:
+        lines.append(_history_line(first, run[0]) if len(run) == 1 else _run_line(first, run))
     return "\n".join(lines)
 
 
@@ -301,9 +410,10 @@ class SeenTracker:
 # --------------------------------------------------------------------------- messages
 
 
-def build_messages(obs, persona, history, prev_state, *, variant: str = "full", seen=None) -> list[dict]:
-    if variant not in _VARIANTS:
-        raise ValueError(f"variant must be one of {list(_VARIANTS)}, got {variant!r}")
+def build_messages(obs, persona, history, prev_state, *, variant: str = "full", seen=None,
+                   prompt_variant: str = "control") -> list[dict]:
+    """``prompt_variant`` picks one of ``PROMPT_VARIANTS`` (module doc). The default changes nothing."""
+    system = system_text(variant, prompt_variant)  # validates both names
     full = variant == "full"
     # No state on the very first step ("just arrived"); in OPeRA replay there is history but never a carried
     # state, and "just arrived" would be false mid-session, so it reads "(none)".
@@ -313,14 +423,14 @@ def build_messages(obs, persona, history, prev_state, *, variant: str = "full", 
     blocks = []
     if full:
         blocks.append(render_persona(persona))
-    blocks.append(render_history(history))
+    blocks.append(render_history(history, collapse_scrolls=prompt_variant in ("scroll_runs", "replay")))
     if seen is not None:
         block = seen.render(obs, history)
         if block:
             blocks.append(block)
     blocks += [prev, INSTRUCTION]
     return [
-        {"role": "system", "content": SYSTEM_TEXT if full else SYSTEM_TEXT_NO_PERSONA},
+        {"role": "system", "content": system},
         {"role": "user", "content": "Current page:\n" + obs.text},
         {"role": "user", "content": "\n\n".join(blocks)},
     ]

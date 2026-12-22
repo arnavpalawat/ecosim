@@ -23,4 +23,6 @@ data/
 # Test 1 derived OPeRA rows (research data: local only). The aggregate report.md / report.json may be committed.
 results/test1/*.jsonl
 results/test1/*.meta.json
+results/test1/*.lock
+results/test1/*.tmp*
 results/test1-dev/
