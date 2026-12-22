@@ -16,16 +16,17 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
 from ecosim.infrastructure.llm_client import Client, Config, LLMError
 from ecosim.infrastructure.spend import BudgetExceeded, Meter, Prices
 from ecosim.policy.llm_policy import SessionConfig, run_session
 from ecosim.profile.profile_sampler import sample
-from ecosim.simulation.episode_logger import append_jsonl
+from ecosim.simulation import orchestrator as orch
+from ecosim.simulation.episode_logger import append_jsonl, read_jsonl
 from ecosim.world import variants
 from ecosim.world.browser import Browser
-from ecosim.world.page_reader import read
 from ecosim.world.store import load_store
 
 
@@ -35,25 +36,6 @@ def _git_short() -> str:
                               check=True, cwd=Path(__file__).parent).stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
         return "unknown"
-
-
-async def compute_changed(browser, store, edit, srv_a, srv_b):
-    """Union of ``changed_ids`` over every store page the edit applies to."""
-    els, secs, anchors = set(), set(), set()
-    pages = [p for p in variants._store_pages(store) if variants.edit_applies(edit, p)]
-    for path in pages:
-        obs = []
-        for srv in (srv_a, srv_b):
-            page = await browser.open_page(srv.page_url(path))
-            try:
-                obs.append(await read(page))
-            finally:
-                await page.close()
-        ch = variants.changed_ids(*obs)
-        els |= ch.elements
-        secs |= ch.sections
-        anchors |= ch.anchors
-    return variants.ChangedIds(frozenset(els), frozenset(secs), frozenset(anchors))
 
 
 def summarize(records: list[dict], seconds: float) -> str:
@@ -89,15 +71,26 @@ async def main_async(a) -> int:
     personas = sample(a.n, a.seed)
     prompt_commit = _git_short()
     out = Path(a.out)
+    print("SMOKE TEST: not a pre-registered run (no baseline reuse, no circuit breaker); see the module docstring.")
+    orch.check_prompt_commit(prompt_commit, allow_dirty=a.allow_dirty)
+    existing = {}
+    if out.exists() and out.stat().st_size:
+        if not a.resume:
+            print(f"refusing to append to existing {out}; pass --resume to continue it, or choose a new --out")
+            return 2
+        existing = {r["session_id"]: r for r in read_jsonl(out)}
     out.parent.mkdir(parents=True, exist_ok=True)
     records: list[dict] = []
     failures: list[str] = []
     t0 = time.monotonic()
     srv_a = variants.apply(store, None)
     srv_b = variants.apply(store, edit) if edit else None
+    executor = orch.llm_executor(a.concurrency)
+    stack = ExitStack()
+    clock = stack.enter_context(meter.gpu_clock(a.allocation, a.gpu_usd_per_second))
     try:
         async with Browser() as browser:
-            changed = await compute_changed(browser, store, edit, srv_a, srv_b) if edit else None
+            changed = await orch.compute_changed_ids(store, edit, srv_a, srv_b, browser) if edit else None
             sem = asyncio.Semaphore(a.concurrency)
             stop = asyncio.Event()
 
@@ -106,10 +99,17 @@ async def main_async(a) -> int:
                     if stop.is_set():
                         return
                     cfg = SessionConfig(store=store, crowd_id=crowd_id, page_version=version, edit=edit,
-                                        changed=changed, seed=a.seed + i, model=cfg_llm.model,
-                                        prompt_commit=prompt_commit, allocation=a.allocation)
+                                        changed=changed, seed=orch.pair_seed(store.slug, i, a.seed),
+                                        model=cfg_llm.model, prompt_commit=prompt_commit, allocation=a.allocation)
+                    sid = orch.session_id(crowd_id, persona.persona_id, version)
+                    if sid in existing:
+                        orch.check_resume({sid: existing[sid]}, {sid: {
+                            "edit": edit.name if edit else None, "model": cfg.model,
+                            "prompt_commit": prompt_commit, "seed": cfg.seed, "variant": cfg.variant}}, out)
+                        return
                     try:
-                        rec = await run_session(browser, llm, persona, cfg, base_url=(srv_b or srv_a).url, meter=meter)
+                        rec = await run_session(browser, llm, persona, cfg, base_url=(srv_b or srv_a).url, meter=meter,
+                                                executor=executor)
                     except BudgetExceeded as e:
                         stop.set()
                         failures.append(f"budget: {e}")
@@ -122,10 +122,13 @@ async def main_async(a) -> int:
 
             await asyncio.gather(*(one(i, p) for i, p in enumerate(personas)))
     finally:
+        executor.shutdown(wait=False, cancel_futures=True)
         srv_a.close()
         if srv_b:
             srv_b.close()
+        stack.close()
     print(summarize(records, time.monotonic() - t0))
+    print(f"charged to {a.allocation} (GPU time): ${clock.usd:.4f} for {clock.seconds:.1f} s")
     for f in failures:
         print("FAILED " + f)
     print(f"wrote {len(records)} records to {out}")
@@ -141,6 +144,9 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--allocation", default="test2")
     p.add_argument("--concurrency", type=int, default=16)
+    p.add_argument("--resume", action="store_true", help="append to an existing --out, skipping finished sessions")
+    p.add_argument("--allow-dirty", action="store_true", help="skip the prompt_commit / clean prompt files check")
+    p.add_argument("--gpu-usd-per-second", type=float, default=None)
     a = p.parse_args(argv)
     return asyncio.run(main_async(a))
 
