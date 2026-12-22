@@ -52,14 +52,18 @@ Definitions:
 - **`page_hash`** names the page **version** the step was taken on (from 1.6's `page_hash`). It doesn't change with
   scrolling. **`obs_hash`** is the hash of the exact observation text shown (1.3).
 - **`section`**: the one section the shopper is "in" at this step. It's the in-view section with the most visible
-  area, ignoring `header`, `nav` and `footer` containers unless nothing else is in view; the innermost section when
+  area, ignoring sections whose container tag (`Section.tag`) is `header`, `nav` or `footer` unless nothing else is in
+  view (the tag is read from the page reader, not guessed from a missing heading); the innermost section when
   nested; ties broken by document order. `section_in_focus(obs) -> str | None` implements it. 3.3's "leave by section"
   uses the same field.
 - **`target`**: the acted-on element's id, role and name, copied from the observation. `null` for `back`, `read` and
   `leave`. For `scroll_to` it's the section's id, with role `"section"` and the heading as text.
-- **`metric_type`**: one of the 9 pre-registered types (`metric_type()` in `action_config`).
+- **`metric_type`**: one of the 9 pre-registered types (`metric_type()` in `action_config`), or `null` on a failed step.
 - **`purchase_kind`**: the `kind` of the matching `purchase_intent` entry in the store's facts for this page, or `null`.
   The executor's `StepInfo` gains this field (an additive change to 1.4).
+- **`attempts`** (a step) and **`usage.calls`** (the session): count **HTTP calls** to the model server, including the
+  client's own retry after invalid JSON, not session-loop attempts (`docs/session.md`). `usage.calls` is the sum of
+  `attempts` over the steps this session ran (for a fork, from `forked_from.step` on).
 - **`exposed`**: whether a changed element or section (1.6) was in view in this step's observation. Always `false`
   on version A.
 - **`first_exposure_step`**: the first step with `exposed: true`, or `null`.

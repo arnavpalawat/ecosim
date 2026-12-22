@@ -1,6 +1,6 @@
 # Pre-registration: ecosim shopper simulator (MVP)
 
-Status: **DRAFT v3, awaiting the human's approval** (micro-phase 0.4). v2 addressed an adversarial review of v1
+Status: **v3, approved by the human (2026-12-22)** (micro-phase 0.4). v2 addressed an adversarial review of v1
 (statistical and forking-path issues). v3 fits everything under the human's budget (§0). Once approved, this file is frozen at its commit. Later changes go in §9,
 **committed before the run they affect**, and every result records the commit hash it ran under.
 
@@ -357,6 +357,48 @@ test-user predictions).
 - **`back` is offered** to the model from a session's second recorded step on (`can_go_back`), since OPeRA doesn't
   record browser history.
 
+
+### A6 (2026-12-22): fixes from independent reviews of both test paths. Before any model run. Approved by the human (2026-12-22).
+
+Two independent reviews of the code that runs Test 1 and Test 2 found places where the rules above were ambiguous,
+or where a rule could not work as written. No model output on test users, and no Test 2 session, existed when these
+were written. Each item says whether it **changes** a rule or only **clarifies** one.
+
+Test 1:
+- **One greedy prediction per step (clarifies §3).** An invalid reply is not retried and counts as wrong. A request
+  that failed in transport (a timeout or a server error) may be re-sent unchanged. A step whose request still fails
+  is scored as wrong, not dropped. The share of invalid replies and of re-sent requests is reported per model.
+- **A run is scored only when complete (clarifies §3).** Every model and comparison row must have exactly one
+  prediction for every step of the sample, from one prompt commit and one sample hash. Otherwise nothing is scored.
+- **Search clicks are typed the same way on both sides (changes A4's typing).** A4 types a real shopper's click on a
+  search box, a search button or a suggested term as `search`. A model's click on the same kind of element is now
+  typed `search` too, by the same function. Before this, such a prediction was typed `click_other` and could never
+  match.
+- **Cost per step for rule 4 (clarifies A5).** It is GPU dollars per second × the seconds of the **inference
+  window** ÷ steps. Building the prompts happens before that window. The budget is still charged for the whole time
+  the server is up.
+- **The persona comparison (clarifies §3).** The no-persona run must use the picked model, the same prompt commit
+  and the same sample. A1's breakdown for users who have a survey is reported as a secondary result.
+- **The sample hash now also covers the seed, the split hash and the baseline-fit users.** The sample's steps do
+  not change. The new hash is recorded below before the run.
+
+Test 2:
+- **The mechanical check is scored on the add-to-cart rate (changes §4b).** Removing Add to cart leaves the option
+  selectors and the checkout controls, which also count as a first step (§2), so the first-step rate does not
+  change mechanically. The add-to-cart rate does. One-sided, expected down, alpha 0.05, a fixed 100 pairs, outside
+  the Holm family, as before. The defects and the neutral edits stay on the first-step rate.
+- **Minimum pairs for the noise check (changes §4a).** The null-symmetry check needs at least 270 of its 300 pairs,
+  and the determinism check at least 45 of 50. With fewer, the check is "incomplete", which is not a pass.
+- **A stage with failed sessions is incomplete (clarifies A4).** It is re-run, not scored. Baseline sessions that
+  ended in an error count toward the 5% cutoff of every comparison that would have used them.
+- **Each stage records the exact personas it attempted,** in sampled order, and only those are scored. Re-runs use
+  the baseline's own personas. The goals file is fixed by hash when the baseline is recorded.
+- **Shopper goals were reworded before any Test 2 session.** Two of the ten goals told the shopper to compare
+  prices, which would have made the hidden-price defect easier to detect. Goals now say what is wanted only.
+- **Every invocation of the runner is logged,** and the report flags any stage that was drawn more than once.
+- **Budget:** if the defects are seen early, the worst case is about $11.86, which is over the $11.50 allocation.
+  The runner checks cumulative spend before each stage and stops instead of overrunning. A scope cut then follows
+  §0's order.
 
 Before running:
 - add the measured cost per step from 2.5, and any scope cut from §0;
