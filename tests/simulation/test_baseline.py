@@ -96,7 +96,7 @@ def _with_records(tmp_path):
 
 slow = pytest.mark.slow
 pytest.importorskip("playwright")
-from tests.policy.test_llm_policy import LINE, Page, shopper  # noqa: E402
+from ecosim_fakes import LINE, Page, shopper  # noqa: E402
 
 
 class CohortLLM:

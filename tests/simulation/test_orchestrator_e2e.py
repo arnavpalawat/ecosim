@@ -17,7 +17,7 @@ from ecosim.simulation import orchestrator as O  # noqa: E402
 from ecosim.simulation.episode_logger import read_jsonl, validate_record  # noqa: E402
 from ecosim.world import variants as V  # noqa: E402
 from ecosim.world.store import load_store  # noqa: E402
-from tests.policy.test_llm_policy import FakeLLM, shopper  # noqa: E402
+from ecosim_fakes import FakeLLM, shopper  # noqa: E402
 
 STORE = load_store("tamsin-hollow")
 EDIT = V.load_edit(STORE.root / "edits" / "vague-cta.edit.js")

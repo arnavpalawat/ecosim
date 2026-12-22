@@ -1,6 +1,7 @@
 """Quick tests (no browser) for the session loop's pure parts: stable_hash and SessionConfig (micro-phase 2.5)."""
 import dataclasses
 import subprocess
+from pathlib import Path
 import sys
 
 import pytest
@@ -29,7 +30,8 @@ def test_stable_hash_known_values_do_not_move():
 def test_stable_hash_ignores_pythonhashseed():
     code = "from ecosim.policy.llm_policy import stable_hash; print(stable_hash('tamsin-hollow', 3, 0), stable_hash(5, 6))"
     outs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                           env={"PYTHONHASHSEED": seed, "PATH": ""}).stdout for seed in ("1", "2", "random")}
+                           env={"PYTHONHASHSEED": seed, "PATH": ""},
+                           cwd=Path(__file__).resolve().parents[2]).stdout for seed in ("1", "2", "random")}
     assert len(outs) == 1
 
 
