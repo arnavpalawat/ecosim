@@ -191,7 +191,14 @@ def test_static_shows_every_section_and_element(env, path):
     lines = st.text.split("\n")
     assert st.viewport is None and not any(l.startswith("VIEW: ") for l in lines)
     assert {e.id for e in st.elements} == set(ELEM_ID_RE.findall(st.text))
-    assert [l[4:] for l in lines if l.startswith("--- ")] == [s.heading or "(untitled)" for s in st.sections]
+    # Section lines read "--- [s-xxxxxxxx] <label>" (decision 0018): one per section, in order, carrying its id.
+    marks = [l[4:].split(" ", 1) for l in lines if l.startswith("--- ")]
+    assert [m[0] for m in marks] == [f"[{s.id}]" for s in st.sections]
+    for (_, label), s in zip(marks, st.sections):
+        if s.heading:
+            assert label == s.heading
+        else:  # no heading: a parenthesised stand-in such as (header), (navigation), (footer) or (untitled)
+            assert re.fullmatch(r"\([a-z ]+\)", label), label
 
 
 @pytest.mark.parametrize("path", PAGES)
