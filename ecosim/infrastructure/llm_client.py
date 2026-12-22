@@ -84,11 +84,13 @@ class Usage:
     latency_s: float = 0.0  # wall time of all attempts, including retries and backoff waits
     attempts: int = 1  # model replies received (a content retry makes it 2); transport retries are not counted here
     transport_retries: int = 0  # resends of the same request after a timeout, connection error, 429 or 5xx
+    served_model: str | None = None  # the model id the server says answered (response ``model``), for audit
 
     def __add__(self, o: "Usage") -> "Usage":
         return Usage(self.prompt_tokens + o.prompt_tokens, self.cached_tokens + o.cached_tokens,
                      self.completion_tokens + o.completion_tokens, self.latency_s + o.latency_s,
-                     self.attempts + o.attempts, self.transport_retries + o.transport_retries)
+                     self.attempts + o.attempts, self.transport_retries + o.transport_retries,
+                     o.served_model or self.served_model)
 
 
 @dataclass(frozen=True)
@@ -242,7 +244,8 @@ class Client:
                 u = resp.get("usage") or {}
                 det = u.get("prompt_tokens_details") or {}
                 total = total + Usage(int(u.get("prompt_tokens") or 0), int(det.get("cached_tokens") or 0),
-                                      int(u.get("completion_tokens") or 0), secs, 1, len(resent))
+                                      int(u.get("completion_tokens") or 0), secs, 1, len(resent),
+                                      resp.get("model") if isinstance(resp.get("model"), str) else None)
                 try:
                     text = resp["choices"][0]["message"]["content"]
                     parsed = json.loads(text)

@@ -35,7 +35,7 @@ class Fake:
                     self.end_headers()
                     self.wfile.write(b"oops")
                     return
-                out = json.dumps({"choices": [{"message": {"content": content}}],
+                out = json.dumps({"model": "served-id", "choices": [{"message": {"content": content}}],
                                   "usage": {"prompt_tokens": 100, "completion_tokens": 7,
                                             "prompt_tokens_details": {"cached_tokens": 64}}}).encode()
                 self.send_response(200)
@@ -264,7 +264,7 @@ def test_transport_retries_resend_the_same_request_and_are_counted(fake):
     assert out["action"] == "click" and u.attempts == 1 and u.transport_retries == 2
     assert len(f.requests) == 3 and f.requests[0][1] == f.requests[1][1] == f.requests[2][1]  # identical bodies
     out, u = client(fake()).complete([], SCHEMA, max_tokens=5)
-    assert u.transport_retries == 0
+    assert u.transport_retries == 0 and u.served_model == "served-id"  # the server's own model id, for the audit
     # a call that gave up reports how many resends it made, with no billed usage
     f3 = fake([(500, "")] * 10)
     with pytest.raises(LLMRequestError) as e:
