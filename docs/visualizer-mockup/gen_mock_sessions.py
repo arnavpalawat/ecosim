@@ -12,7 +12,7 @@ not frozen yet, so this is a DRAFT. Fields are marked:
 
 One JSON object per line:
 {
-  "schema_version": "0.1-draft",                  [plan] 2.4 schema version
+  "schema_version": "0.2-draft",                  [plan] 2.4 schema version
   "session_id": "crowd-demo-01/p014/B",            [proposed] unique key
   "crowd_id": "crowd-demo-01",                     [proposed] groups one crowd run (3.1)
   "store": "mock-store-demo",                      [plan] which mock store
@@ -54,7 +54,7 @@ It also writes pages.json, the page layout the viewer draws people over. In the
 real pipeline this would come from the 1.3 reader (sections in visual order with
 sizes, visible elements with stable ids) and 1.6 (changed ids). [proposed]
 {
-  "schema_version": "0.1-draft", "store": ..., "viewport": {"width", "height"},
+  "schema_version": "0.2-draft", "store": ..., "viewport": {"width", "height"},
   "pages": {"A": {"page_hash", "edit", "height", "changed_ids": [],
                   "sections": [{"name", "y", "height",
                                 "elements": [{"id", "role", "text", "changed"}]}]},
@@ -69,11 +69,16 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
+import hashlib
 import random
+import sys
+from pathlib import Path
 
-SCHEMA_VERSION = "0.1-draft"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ecosim.viz.records import SessionRecorder, append_jsonl, page_layout, pages_doc  # noqa: E402
+from ecosim.viz.schema import SCHEMA_VERSION  # noqa: E402,F401
+
 CROWD_ID = "crowd-demo-01"
 STORE = "mock-store-demo"
 MODEL = "Qwen3-30B-A3B-Instruct-2507"
@@ -185,7 +190,7 @@ def belief(section: str, version_seen: str, persona: dict, rng: random.Random) -
     return None
 
 
-def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, int | None]:
+def simulate(persona: dict, seed: int, version: str) -> dict:
     """Run one mock session.
 
     Before the shopper first sees the edited part, nothing here reads `version`
@@ -203,12 +208,15 @@ def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, 
     picked_option = False
     exposure: int | None = None
     seen_version = "A"
-    steps: list[dict] = []
+    rec = SessionRecorder(session_id=f"{CROWD_ID}/{persona['persona_id']}/{version}", crowd_id=CROWD_ID,
+                          store=STORE, page_version=version, page_hash=h(STORE, version),
+                          edit=EDITS[version], seed=seed, model=MODEL, persona=persona)
 
     for i in range(STEP_CAP):
         section = order[cur]
         if exposure is None and first_exposure(version, section, i):
             exposure = i
+            rec.mark_exposure()
             seen_version = "B"
             rng = random.Random(seed * 7919 + 1)  # the decisions diverge from here on
 
@@ -293,47 +301,23 @@ def simulate(persona: dict, seed: int, version: str) -> tuple[list[dict], dict, 
                 intention = f"Scroll to {order[nxt]}."
                 cur = nxt
 
-        steps.append({
-            "step": i,
-            "obs_hash": h(version if exposure is not None else "A", section, i),
-            "section": section,
-            "state": {
-                "stage": STAGES[stage_i],
-                "beliefs": copy.deepcopy(beliefs[-4:]),
-                "doubts": list(doubts),
-                "intention": intention,
-            },
-            "action": action,
-            "usage": {"prompt_tokens": 2350 + 140 * i + rng.randint(-60, 60),
-                      "cached_tokens": 1820,
-                      "completion_tokens": rng.randint(130, 270)},
-            "latency_ms": rng.randint(520, 1450),
-        })
+        rec.step(
+            obs_hash=h(version if exposure is not None else "A", section, i),
+            section=section,
+            state={"stage": STAGES[stage_i], "beliefs": copy.deepcopy(beliefs[-4:]),
+                   "doubts": list(doubts), "intention": intention},
+            action=action,
+            usage={"prompt_tokens": 2350 + 140 * i + rng.randint(-60, 60),
+                   "cached_tokens": 1820,
+                   "completion_tokens": rng.randint(130, 270)},
+            latency_ms=rng.randint(520, 1450))
 
         if action["type"] == "leave":
-            return steps, {"type": "leave", "step": i, "section": section}, exposure
+            return rec.finish("leave")
         if action["type"] == "click" and action["target"]["text"] in ("Add to cart", "Start subscription"):
-            return steps, {"type": "add_to_cart", "step": i, "section": section}, exposure
+            return rec.finish("add_to_cart")
 
-    return steps, {"type": "step_cap", "step": STEP_CAP - 1, "section": steps[-1]["section"]}, exposure
-
-
-def record(persona: dict, seed: int, version: str, steps, outcome, exposure) -> dict:
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "session_id": f"{CROWD_ID}/{persona['persona_id']}/{version}",
-        "crowd_id": CROWD_ID,
-        "store": STORE,
-        "page_version": version,
-        "page_hash": h(STORE, version),
-        "edit": EDITS[version],
-        "seed": seed,
-        "model": MODEL,
-        "persona": persona,
-        "first_exposure_step": exposure,
-        "steps": steps,
-        "outcome": outcome,
-    }
+    return rec.finish("step_cap")
 
 
 # Page layout as the reader would see it: (section, height_px, [(id key, role, text)]).
@@ -371,7 +355,7 @@ PAGE = [
 EDIT_ONLY = {"pricing/ship"}  # elements the B edit adds
 
 
-def page_layout(version: str) -> dict:
+def page_for(version: str) -> dict:
     sections, y = [], 0
     by_name = {name: (height, els) for name, height, els in PAGE}
     for name in ORDER[version]:
@@ -380,9 +364,9 @@ def page_layout(version: str) -> dict:
                     for k, role, text in els if version != "A" or k not in EDIT_ONLY]
         sections.append({"name": name, "y": y, "height": height, "elements": elements})
         y += height
-    return {"page_hash": h(STORE, version), "edit": EDITS[version], "height": y,
-            "changed_ids": [el_id(k) for k in EDIT_ONLY] if version != "A" else [],
-            "sections": sections}
+    return page_layout(page_hash=h(STORE, version), edit=EDITS[version], height=y,
+                       changed_ids=[el_id(k) for k in EDIT_ONLY] if version != "A" else [],
+                       sections=sections)
 
 
 def main() -> None:
@@ -394,23 +378,23 @@ def main() -> None:
     args = ap.parse_args()
 
     with open(args.pages_out, "w") as f:
-        json.dump({"schema_version": SCHEMA_VERSION, "store": STORE,
-                   "viewport": {"width": 1280, "height": 800},
-                   "pages": {v: page_layout(v) for v in VERSIONS}}, f, indent=1)
+        json.dump(pages_doc(store=STORE, pages={v: page_for(v) for v in VERSIONS}), f, indent=1)
 
     rng = random.Random(args.seed)
-    with open(args.out, "w") as f:
-        for i in range(1, args.n + 1):
-            persona = sample_persona(i, rng)
-            seed = args.seed * 1000 + i
-            a_steps, a_out, _ = simulate(persona, seed, "A")
-            f.write(json.dumps(record(persona, seed, "A", a_steps, a_out, None)) + "\n")
-            for v in VERSIONS[1:]:
-                steps, out, expo = simulate(persona, seed, v)
-                # Check the 3.2 invariant: steps before first exposure equal A's.
-                k = expo if expo is not None else len(steps)
-                assert steps[:k] == a_steps[:k], (persona["persona_id"], v)
-                f.write(json.dumps(record(persona, seed, v, steps, out, expo)) + "\n")
+    open(args.out, "w").close()
+    for i in range(1, args.n + 1):
+        persona = sample_persona(i, rng)
+        seed = args.seed * 1000 + i
+        a_rec = simulate(persona, seed, "A")
+        recs = [a_rec]
+        for v in VERSIONS[1:]:
+            rec = simulate(persona, seed, v)
+            # Check the 3.2 invariant: steps before first exposure equal A's.
+            expo = rec["first_exposure_step"]
+            k = expo if expo is not None else len(rec["steps"])
+            assert rec["steps"][:k] == a_rec["steps"][:k], (persona["persona_id"], v)
+            recs.append(rec)
+        append_jsonl(args.out, recs)
 
 
 if __name__ == "__main__":

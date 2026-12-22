@@ -1,5 +1,5 @@
 {
- "schema_version": "0.1-draft",
+ "schema_version": "0.2-draft",
  "store": "mock-store-demo",
  "viewport": {
   "width": 1280,
