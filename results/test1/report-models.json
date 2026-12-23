@@ -1,0 +1,905 @@
+{
+ "label": "OPeRA, 54 Amazon shoppers, research data; step-level prediction under true history",
+ "licence": "OPeRA (NEU-HAI/OPeRA): CC BY 4.0; research purposes only; not for training shipped models",
+ "n_steps": 1497,
+ "n_users": 44,
+ "dropped_unaligned": 0,
+ "merged_classes": [
+  "scroll_to",
+  "click_other",
+  "search",
+  "click_purchase",
+  "leave",
+  "back"
+ ],
+ "mapping": {
+  "scroll_to": "scroll_to",
+  "click_other": "click_other",
+  "search": "search",
+  "click_purchase": "click_purchase",
+  "leave": "leave",
+  "back": "back"
+ },
+ "merge_basis": "scored steps",
+ "models": [
+  "qwen3-30b-a3b",
+  "qwen3-8b"
+ ],
+ "baselines": [
+  "B0",
+  "B1",
+  "B2",
+  "B3"
+ ],
+ "prompt_commits": [
+  "ad8245cdb0a0"
+ ],
+ "dev": false,
+ "predictors": {
+  "qwen3-30b-a3b": {
+   "name": "qwen3-30b-a3b",
+   "n_steps": 1497,
+   "n_uniform": 845,
+   "n_users": 44,
+   "macro_recall": 0.17187653194586036,
+   "macro_recall_check": 0.17187653194586036,
+   "macro_recall_ci95": [
+    0.1569042473421643,
+    0.18814168210163779
+   ],
+   "recall_by_class": {
+    "scroll_to": {
+     "recall": 0.7503805175038052,
+     "support": 657
+    },
+    "click_other": {
+     "recall": 0.25203252032520324,
+     "support": 123
+    },
+    "search": {
+     "recall": 0.0,
+     "support": 25
+    },
+    "click_purchase": {
+     "recall": 0.028846153846153848,
+     "support": 312
+    },
+    "leave": {
+     "recall": 0.0,
+     "support": 249
+    },
+    "back": {
+     "recall": 0.0,
+     "support": 131
+    }
+   },
+   "merged_classes": [
+    "scroll_to",
+    "click_other",
+    "search",
+    "click_purchase",
+    "leave",
+    "back"
+   ],
+   "uniform_accuracy": 0.6201183431952663,
+   "uniform_accuracy_ci95": [
+    0.5774103125316474,
+    0.6610978520286395
+   ],
+   "per_user_uniform_accuracy": {
+    "min": 0.1111111111111111,
+    "q1": 0.5,
+    "median": 0.6,
+    "q3": 0.75,
+    "max": 0.9,
+    "n_users": 44
+   },
+   "leave": {
+    "precision_uniform": 0.0,
+    "recall_all": 0.0,
+    "f1": 0.0,
+    "n_true_all": 249,
+    "n_predicted_uniform": 2
+   },
+   "click_purchase": {
+    "precision_uniform": 0.0,
+    "recall_all": 0.028846153846153848,
+    "f1": 0.0,
+    "n_true_all": 312,
+    "n_predicted_uniform": 10
+   },
+   "exact": {
+    "available": true,
+    "eligible": 460,
+    "matchable": 351,
+    "matchable_share": 0.7630434782608696,
+    "exact_match": 0.022792022792022793,
+    "by_type": {
+     "click_other": {
+      "eligible": 123,
+      "matchable": 55,
+      "share": 0.44715447154471544,
+      "exact": 0.01818181818181818
+     },
+     "click_purchase": {
+      "eligible": 312,
+      "matchable": 275,
+      "share": 0.8814102564102564,
+      "exact": 0.025454545454545455
+     },
+     "search": {
+      "eligible": 25,
+      "matchable": 21,
+      "share": 0.84,
+      "exact": 0.0
+     }
+    }
+   },
+   "invalid_rate": 0.0,
+   "transport_failed_rate": 0.0,
+   "transport_retried_rate": 0.0,
+   "usd_per_step": 0.001254843139612557,
+   "seconds_per_step": 17.400788243152967,
+   "truncated_share": 0.7341349365397462,
+   "provenance": {
+    "kind": "model run",
+    "code_commits": [
+     "8c1db0fa738d214da2579f2e3e79bf676764c2fe"
+    ],
+    "prompt_commit": "ad8245cdb0a0",
+    "prompt_commits_in_rows": [
+     "ad8245cdb0a0"
+    ],
+    "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+    "sample_name": "test",
+    "variant": "full",
+    "prompt_variant": "control",
+    "warm_seconds": 77.06110833300045,
+    "served_models": [
+     "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8"
+    ],
+    "configured_model": "Qwen/Qwen3-30B-A3B-Instruct-2507-FP8",
+    "gpu_type": "H100",
+    "gpu_usd_per_second": 0.0011916666666666666,
+    "gpu_usd_per_hour": 4.29,
+    "starts": 1,
+    "resumes": 0,
+    "dev": false,
+    "extra_body": null,
+    "decoding": {
+     "temperature": 0.0,
+     "max_tokens": 700,
+     "seed": 20261222,
+     "content_retry": false,
+     "response_format": "json_schema (strict)"
+    }
+   },
+   "gpu_usd_per_step": 0.0006506731444966546,
+   "mean_in_flight": 31.87572078804294,
+   "gpu_usd_per_step_all_in": 0.0007120166504933754,
+   "prep_seconds": 0.6679312920023222,
+   "inference_seconds": 817.3910746669862,
+   "wall_seconds": 894.4522454169928
+  },
+  "qwen3-8b": {
+   "name": "qwen3-8b",
+   "n_steps": 1497,
+   "n_uniform": 845,
+   "n_users": 44,
+   "macro_recall": 0.1733601646957811,
+   "macro_recall_check": 0.1733601646957811,
+   "macro_recall_ci95": [
+    0.1661764705882353,
+    0.20077658524236816
+   ],
+   "recall_by_class": {
+    "scroll_to": {
+     "recall": 0.9969558599695586,
+     "support": 657
+    },
+    "click_other": {
+     "recall": 0.0,
+     "support": 123
+    },
+    "search": {
+     "recall": 0.04,
+     "support": 25
+    },
+    "click_purchase": {
+     "recall": 0.003205128205128205,
+     "support": 312
+    },
+    "leave": {
+     "recall": 0.0,
+     "support": 249
+    },
+    "back": {
+     "recall": 0.0,
+     "support": 131
+    }
+   },
+   "merged_classes": [
+    "scroll_to",
+    "click_other",
+    "search",
+    "click_purchase",
+    "leave",
+    "back"
+   ],
+   "uniform_accuracy": 0.7763313609467456,
+   "uniform_accuracy_ci95": [
+    0.7409252968336271,
+    0.8084193995237379
+   ],
+   "per_user_uniform_accuracy": {
+    "min": 0.3333333333333333,
+    "q1": 0.7,
+    "median": 0.75,
+    "q3": 0.85,
+    "max": 1.0,
+    "n_users": 44
+   },
+   "leave": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 249,
+    "n_predicted_uniform": 0
+   },
+   "click_purchase": {
+    "precision_uniform": null,
+    "recall_all": 0.003205128205128205,
+    "f1": null,
+    "n_true_all": 312,
+    "n_predicted_uniform": 0
+   },
+   "exact": {
+    "available": true,
+    "eligible": 460,
+    "matchable": 351,
+    "matchable_share": 0.7630434782608696,
+    "exact_match": 0.0,
+    "by_type": {
+     "click_other": {
+      "eligible": 123,
+      "matchable": 55,
+      "share": 0.44715447154471544,
+      "exact": 0.0
+     },
+     "click_purchase": {
+      "eligible": 312,
+      "matchable": 275,
+      "share": 0.8814102564102564,
+      "exact": 0.0
+     },
+     "search": {
+      "eligible": 25,
+      "matchable": 21,
+      "share": 0.84,
+      "exact": 0.0
+     }
+    }
+   },
+   "invalid_rate": 0.0033400133600534404,
+   "transport_failed_rate": 0.0,
+   "transport_retried_rate": 0.02137608550434202,
+   "usd_per_step": 0.0012469008016032057,
+   "seconds_per_step": 23.00024983299933,
+   "truncated_share": 0.7341349365397462,
+   "provenance": {
+    "kind": "model run",
+    "code_commits": [
+     "8c1db0fa738d214da2579f2e3e79bf676764c2fe"
+    ],
+    "prompt_commit": "ad8245cdb0a0",
+    "prompt_commits_in_rows": [
+     "ad8245cdb0a0"
+    ],
+    "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+    "sample_name": "test",
+    "variant": "full",
+    "prompt_variant": "control",
+    "warm_seconds": 109.83777887499309,
+    "served_models": [
+     "Qwen/Qwen3-8B-FP8"
+    ],
+    "configured_model": "Qwen/Qwen3-8B-FP8",
+    "gpu_type": "H100",
+    "gpu_usd_per_second": 0.0011916666666666666,
+    "gpu_usd_per_hour": 4.29,
+    "starts": 2,
+    "resumes": 1,
+    "dev": false,
+    "extra_body": {
+     "chat_template_kwargs": {
+      "enable_thinking": false
+     }
+    },
+    "decoding": {
+     "temperature": 0.0,
+     "max_tokens": 700,
+     "seed": 20261222,
+     "content_retry": false,
+     "response_format": "json_schema (strict)"
+    }
+   },
+   "gpu_usd_per_step": null,
+   "mean_in_flight": 30.271123106601078,
+   "gpu_usd_per_step_all_in": 0.0010947142900502183,
+   "prep_seconds": 3.4743610830046237,
+   "inference_seconds": 1262.5886530829885,
+   "wall_seconds": 1375.2061193330155
+  },
+  "B0": {
+   "name": "B0",
+   "n_steps": 1497,
+   "n_uniform": 845,
+   "n_users": 44,
+   "macro_recall": 0.18063160812374948,
+   "macro_recall_check": 0.18063160812374948,
+   "macro_recall_ci95": [
+    0.152477069543796,
+    0.21017054648654776
+   ],
+   "recall_by_class": {
+    "scroll_to": {
+     "recall": 0.1613394216133942,
+     "support": 657
+    },
+    "click_other": {
+     "recall": 0.18699186991869918,
+     "support": 123
+    },
+    "search": {
+     "recall": 0.28,
+     "support": 25
+    },
+    "click_purchase": {
+     "recall": 0.17307692307692307,
+     "support": 312
+    },
+    "leave": {
+     "recall": 0.15261044176706828,
+     "support": 249
+    },
+    "back": {
+     "recall": 0.1297709923664122,
+     "support": 131
+    }
+   },
+   "merged_classes": [
+    "scroll_to",
+    "click_other",
+    "search",
+    "click_purchase",
+    "leave",
+    "back"
+   ],
+   "uniform_accuracy": 0.17514792899408285,
+   "uniform_accuracy_ci95": [
+    0.14945579472659073,
+    0.20251716247139587
+   ],
+   "per_user_uniform_accuracy": {
+    "min": 0.0,
+    "q1": 0.1,
+    "median": 0.15,
+    "q3": 0.21666666666666667,
+    "max": 0.4,
+    "n_users": 44
+   },
+   "leave": {
+    "precision_uniform": 0.04,
+    "recall_all": 0.15261044176706828,
+    "f1": 0.0633861551292744,
+    "n_true_all": 249,
+    "n_predicted_uniform": 150
+   },
+   "click_purchase": {
+    "precision_uniform": 0.035211267605633804,
+    "recall_all": 0.17307692307692307,
+    "f1": 0.05851755526657997,
+    "n_true_all": 312,
+    "n_predicted_uniform": 142
+   },
+   "exact": {
+    "available": false
+   },
+   "invalid_rate": 0.0,
+   "transport_failed_rate": 0.0,
+   "transport_retried_rate": 0.0,
+   "usd_per_step": 0.0,
+   "seconds_per_step": 0.0,
+   "truncated_share": 0.0,
+   "provenance": {
+    "kind": "computed baseline",
+    "code_commits": [
+     "8c1db0fa738d214da2579f2e3e79bf676764c2fe"
+    ],
+    "prompt_commit": null,
+    "prompt_commits_in_rows": [],
+    "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+    "sample_name": "test",
+    "variant": null,
+    "prompt_variant": null,
+    "warm_seconds": null,
+    "served_models": [],
+    "configured_model": null,
+    "gpu_type": null,
+    "gpu_usd_per_second": null,
+    "gpu_usd_per_hour": null,
+    "starts": 0,
+    "resumes": 0,
+    "dev": false,
+    "extra_body": null,
+    "decoding": null
+   }
+  },
+  "B1": {
+   "name": "B1",
+   "n_steps": 1497,
+   "n_uniform": 845,
+   "n_users": 44,
+   "macro_recall": 0.16666666666666666,
+   "macro_recall_check": 0.16666666666666666,
+   "macro_recall_ci95": [
+    0.16666666666666663,
+    0.16666666666666666
+   ],
+   "recall_by_class": {
+    "scroll_to": {
+     "recall": 1.0,
+     "support": 657
+    },
+    "click_other": {
+     "recall": 0.0,
+     "support": 123
+    },
+    "search": {
+     "recall": 0.0,
+     "support": 25
+    },
+    "click_purchase": {
+     "recall": 0.0,
+     "support": 312
+    },
+    "leave": {
+     "recall": 0.0,
+     "support": 249
+    },
+    "back": {
+     "recall": 0.0,
+     "support": 131
+    }
+   },
+   "merged_classes": [
+    "scroll_to",
+    "click_other",
+    "search",
+    "click_purchase",
+    "leave",
+    "back"
+   ],
+   "uniform_accuracy": 0.7775147928994083,
+   "uniform_accuracy_ci95": [
+    0.74169466303754,
+    0.8098591549295775
+   ],
+   "per_user_uniform_accuracy": {
+    "min": 0.3333333333333333,
+    "q1": 0.7,
+    "median": 0.7678571428571428,
+    "q3": 0.85,
+    "max": 1.0,
+    "n_users": 44
+   },
+   "leave": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 249,
+    "n_predicted_uniform": 0
+   },
+   "click_purchase": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 312,
+    "n_predicted_uniform": 0
+   },
+   "exact": {
+    "available": false
+   },
+   "invalid_rate": 0.0,
+   "transport_failed_rate": 0.0,
+   "transport_retried_rate": 0.0,
+   "usd_per_step": 0.0,
+   "seconds_per_step": 0.0,
+   "truncated_share": 0.0,
+   "provenance": {
+    "kind": "computed baseline",
+    "code_commits": [
+     "8c1db0fa738d214da2579f2e3e79bf676764c2fe"
+    ],
+    "prompt_commit": null,
+    "prompt_commits_in_rows": [],
+    "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+    "sample_name": "test",
+    "variant": null,
+    "prompt_variant": null,
+    "warm_seconds": null,
+    "served_models": [],
+    "configured_model": null,
+    "gpu_type": null,
+    "gpu_usd_per_second": null,
+    "gpu_usd_per_hour": null,
+    "starts": 0,
+    "resumes": 0,
+    "dev": false,
+    "extra_body": null,
+    "decoding": null
+   }
+  },
+  "B2": {
+   "name": "B2",
+   "n_steps": 1497,
+   "n_uniform": 845,
+   "n_users": 44,
+   "macro_recall": 0.24903753088560898,
+   "macro_recall_check": 0.24903753088560898,
+   "macro_recall_ci95": [
+    0.2249921828782933,
+    0.27766710244630727
+   ],
+   "recall_by_class": {
+    "scroll_to": {
+     "recall": 0.8721461187214612,
+     "support": 657
+    },
+    "click_other": {
+     "recall": 0.4715447154471545,
+     "support": 123
+    },
+    "search": {
+     "recall": 0.12,
+     "support": 25
+    },
+    "click_purchase": {
+     "recall": 0.0,
+     "support": 312
+    },
+    "leave": {
+     "recall": 0.0,
+     "support": 249
+    },
+    "back": {
+     "recall": 0.030534351145038167,
+     "support": 131
+    }
+   },
+   "merged_classes": [
+    "scroll_to",
+    "click_other",
+    "search",
+    "click_purchase",
+    "leave",
+    "back"
+   ],
+   "uniform_accuracy": 0.7502958579881657,
+   "uniform_accuracy_ci95": [
+    0.709266894131496,
+    0.7891077636152954
+   ],
+   "per_user_uniform_accuracy": {
+    "min": 0.2222222222222222,
+    "q1": 0.65,
+    "median": 0.75,
+    "q3": 0.85,
+    "max": 0.95,
+    "n_users": 44
+   },
+   "leave": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 249,
+    "n_predicted_uniform": 0
+   },
+   "click_purchase": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 312,
+    "n_predicted_uniform": 0
+   },
+   "exact": {
+    "available": false
+   },
+   "invalid_rate": 0.0,
+   "transport_failed_rate": 0.0,
+   "transport_retried_rate": 0.0,
+   "usd_per_step": 0.0,
+   "seconds_per_step": 0.0,
+   "truncated_share": 0.0,
+   "provenance": {
+    "kind": "computed baseline",
+    "code_commits": [
+     "8c1db0fa738d214da2579f2e3e79bf676764c2fe"
+    ],
+    "prompt_commit": null,
+    "prompt_commits_in_rows": [],
+    "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+    "sample_name": "test",
+    "variant": null,
+    "prompt_variant": null,
+    "warm_seconds": null,
+    "served_models": [],
+    "configured_model": null,
+    "gpu_type": null,
+    "gpu_usd_per_second": null,
+    "gpu_usd_per_hour": null,
+    "starts": 0,
+    "resumes": 0,
+    "dev": false,
+    "extra_body": null,
+    "decoding": null
+   }
+  },
+  "B3": {
+   "name": "B3",
+   "n_steps": 1497,
+   "n_uniform": 845,
+   "n_users": 44,
+   "macro_recall": 0.16666666666666666,
+   "macro_recall_check": 0.16666666666666666,
+   "macro_recall_ci95": [
+    0.16666666666666663,
+    0.16666666666666666
+   ],
+   "recall_by_class": {
+    "scroll_to": {
+     "recall": 1.0,
+     "support": 657
+    },
+    "click_other": {
+     "recall": 0.0,
+     "support": 123
+    },
+    "search": {
+     "recall": 0.0,
+     "support": 25
+    },
+    "click_purchase": {
+     "recall": 0.0,
+     "support": 312
+    },
+    "leave": {
+     "recall": 0.0,
+     "support": 249
+    },
+    "back": {
+     "recall": 0.0,
+     "support": 131
+    }
+   },
+   "merged_classes": [
+    "scroll_to",
+    "click_other",
+    "search",
+    "click_purchase",
+    "leave",
+    "back"
+   ],
+   "uniform_accuracy": 0.7775147928994083,
+   "uniform_accuracy_ci95": [
+    0.74169466303754,
+    0.8098591549295775
+   ],
+   "per_user_uniform_accuracy": {
+    "min": 0.3333333333333333,
+    "q1": 0.7,
+    "median": 0.7678571428571428,
+    "q3": 0.85,
+    "max": 1.0,
+    "n_users": 44
+   },
+   "leave": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 249,
+    "n_predicted_uniform": 0
+   },
+   "click_purchase": {
+    "precision_uniform": null,
+    "recall_all": 0.0,
+    "f1": null,
+    "n_true_all": 312,
+    "n_predicted_uniform": 0
+   },
+   "exact": {
+    "available": false
+   },
+   "invalid_rate": 0.0,
+   "transport_failed_rate": 0.0,
+   "transport_retried_rate": 0.0,
+   "usd_per_step": 0.0,
+   "seconds_per_step": 0.0,
+   "truncated_share": 0.0,
+   "provenance": {
+    "kind": "computed baseline",
+    "code_commits": [
+     "8c1db0fa738d214da2579f2e3e79bf676764c2fe"
+    ],
+    "prompt_commit": null,
+    "prompt_commits_in_rows": [],
+    "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+    "sample_name": "test",
+    "variant": null,
+    "prompt_variant": null,
+    "warm_seconds": null,
+    "served_models": [],
+    "configured_model": null,
+    "gpu_type": null,
+    "gpu_usd_per_second": null,
+    "gpu_usd_per_hour": null,
+    "starts": 0,
+    "resumes": 0,
+    "dev": false,
+    "extra_body": null,
+    "decoding": null
+   }
+  }
+ },
+ "prompt_variants": [
+  "control"
+ ],
+ "alpha": 0.05,
+ "margin": 0.03,
+ "decision_level": 0.975,
+ "interval_level": 0.95,
+ "n_boot": 10000,
+ "n_perm": 10000,
+ "sample_hash": "37572b6278fe9ea821c0488d5e511eef7455d11df56a8adf1b3fea4bee743c4a",
+ "sample_name": "test",
+ "code_commit": "8c1db0fa738d214da2579f2e3e79bf676764c2fe",
+ "decision": {
+  "alpha": 0.05,
+  "margin": 0.03,
+  "level": 0.975,
+  "steps": [
+   "1 usable: beat B1 and B3 on macro recall, Holm over 4 tests at alpha 0.05: none"
+  ],
+  "usable_tests": [
+   {
+    "model": "qwen3-30b-a3b",
+    "vs": "B1",
+    "estimate": 0.005209865279193704,
+    "p": 0.28487151284871515,
+    "holm_reject": false
+   },
+   {
+    "model": "qwen3-30b-a3b",
+    "vs": "B3",
+    "estimate": 0.005209865279193704,
+    "p": 0.28487151284871515,
+    "holm_reject": false
+   },
+   {
+    "model": "qwen3-8b",
+    "vs": "B1",
+    "estimate": 0.006693498029114453,
+    "p": 0.25537446255374463,
+    "holm_reject": false
+   },
+   {
+    "model": "qwen3-8b",
+    "vs": "B3",
+    "estimate": 0.006693498029114453,
+    "p": 0.25537446255374463,
+    "holm_reject": false
+   }
+  ],
+  "usable": [],
+  "macro_recall": {
+   "qwen3-30b-a3b": 0.17187653194586036,
+   "qwen3-8b": 0.1733601646957811
+  },
+  "usd_per_step": {
+   "qwen3-30b-a3b": 0.0006506731444966546,
+   "qwen3-8b": null
+  },
+  "token_usd_per_step": {
+   "qwen3-30b-a3b": 0.001254843139612557,
+   "qwen3-8b": 0.0012469008016032057
+  },
+  "result": "stop and report: no model is usable"
+ },
+ "survey_subset": {
+  "secondary": true,
+  "n_users": 39,
+  "n_steps": 1377,
+  "n_users_without_survey": 5,
+  "predictors": {
+   "qwen3-30b-a3b": {
+    "macro_recall": 0.16865483713021068,
+    "macro_recall_ci95": [
+     0.15370480792236202,
+     0.18512955925075514
+    ],
+    "uniform_accuracy": 0.6243386243386243,
+    "uniform_accuracy_ci95": [
+     0.583989501312336,
+     0.6627906976744186
+    ],
+    "n_steps": 1377
+   },
+   "qwen3-8b": {
+    "macro_recall": 0.17570750739270735,
+    "macro_recall_ci95": [
+     0.1664015753833087,
+     0.2084375986084433
+    ],
+    "uniform_accuracy": 0.7791005291005291,
+    "uniform_accuracy_ci95": [
+     0.7459677419354839,
+     0.813953488372093
+    ],
+    "n_steps": 1377
+   },
+   "B0": {
+    "macro_recall": 0.17829636448893424,
+    "macro_recall_ci95": [
+     0.14630766833255213,
+     0.2158772724702497
+    ],
+    "uniform_accuracy": 0.1746031746031746,
+    "uniform_accuracy_ci95": [
+     0.14745774465811276,
+     0.2037037037037037
+    ],
+    "n_steps": 1377
+   },
+   "B1": {
+    "macro_recall": 0.16666666666666666,
+    "macro_recall_ci95": [
+     0.16666666666666666,
+     0.16666666666666666
+    ],
+    "uniform_accuracy": 0.7791005291005291,
+    "uniform_accuracy_ci95": [
+     0.7454068241469816,
+     0.814516129032258
+    ],
+    "n_steps": 1377
+   },
+   "B2": {
+    "macro_recall": 0.2414814779211338,
+    "macro_recall_ci95": [
+     0.22046320144774104,
+     0.26611623246158034
+    ],
+    "uniform_accuracy": 0.753968253968254,
+    "uniform_accuracy_ci95": [
+     0.7138961329793871,
+     0.7930970408743498
+    ],
+    "n_steps": 1377
+   },
+   "B3": {
+    "macro_recall": 0.16666666666666666,
+    "macro_recall_ci95": [
+     0.16666666666666666,
+     0.16666666666666666
+    ],
+    "uniform_accuracy": 0.7791005291005291,
+    "uniform_accuracy_ci95": [
+     0.7454068241469816,
+     0.814516129032258
+    ],
+    "n_steps": 1377
+   }
+  },
+  "persona_check": null
+ }
+}
