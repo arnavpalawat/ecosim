@@ -11,7 +11,7 @@ personas on both. The scorer says which version does better and where people dro
 
 The purpose is a stand-in for human traffic when evaluating edits to a store page. It is prompting only so far. No
 model has been trained, and the shoppers are off-the-shelf Qwen models. **Nothing here has been checked against real
-customers, and no pre-registered test has reported a result yet.**
+customers. The first pre-registered test (Test 1, on OPeRA) has been reported, and neither model passed it.**
 
 ## What has been built, exactly (2026-12-22, evening)
 
@@ -37,14 +37,15 @@ the same personas on page A and page B, and a scorer that compares the endings.
 | Role | Model | How it is served | State |
 |---|---|---|---|
 | Shopper | `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8` (non-thinking) | vLLM on Modal, one H100 | Used in every live run so far |
-| Second Test 1 model, and the planned training target | `Qwen/Qwen3-8B-FP8`, thinking switched off | vLLM on Modal, one H100 | Served for two smoke tests only |
+| Second Test 1 model, and the planned training target | `Qwen/Qwen3-8B-FP8`, thinking switched off | vLLM on Modal, one H100 | Used for two smoke tests and its Test 1 run |
 | Checker (re-does a sample of the crowd's steps) | `Qwen/Qwen4-35B-A3B-FP8`, thinking switched off | vLLM on Modal, one H100 | Deployed once for a 75-step smoke test |
 
 All three are Apache-2.0 Qwen weights with FP8 quantisation, self-hosted. No hosted API model is used.
 
 **Does it work yet? Not as a shopper.** The machinery runs end to end and produces valid output, but on the mock
 store half or more of the simulated shoppers scroll around the same page until the step cap instead of buying or
-leaving (see "What has been measured"). No A-against-B comparison has been run on a model.
+leaving (see "What has been measured"). On recorded human sessions, neither Qwen model predicts the next action
+better than always guessing "scroll" (Test 1, below). No A-against-B comparison has been run on a model.
 
 **Asked for next (owner, 2026-12-22), not started:** train the shopper on OPeRA, then test it on the mock store.
 This is Phase 6 of the plan, pulled forward. A model trained on OPeRA is research-only and cannot ship. What the
@@ -53,9 +54,9 @@ data builder already found (`docs/training.md`, measured on the 10 tuning users)
 - **OPeRA cannot teach scrolling.** 73% of recorded steps are scrolls, and OPeRA records them as pixels with no
   section, so none can be written as a training target. The scroll loop that breaks mock-store sessions is the one
   thing this training cannot directly fix. It can at best improve the click, search, purchase and leave choices.
-- **Little usable data before Test 1 is reported.** 57% of ordinary clicks have no resolvable target. The 10
-  tuning users give 480 exact examples, which over-represent buying and leaving. Training on the 44 test users
-  before Test 1 is reported would contaminate Test 1; after it, folds over all 54 users are possible.
+- **Little usable data.** 57% of ordinary clicks have no resolvable target. The 10 tuning users give 480 exact
+  examples, which over-represent buying and leaving. Test 1 is now reported, so leave-users-out folds over all 54
+  users are possible; they need a new split, fixed in an amendment before any training run.
 - **Decisions still needed from the owner:** a GPU budget for training (gate G4; the $20 does not cover it), which
   users to train on, the target scheme, and a pre-registration amendment before any training run.
 
@@ -69,7 +70,7 @@ data builder already found (`docs/training.md`, measured on the 10 tuning users)
 | Mock store "Tamsin Hollow", 7-edit suite (defects and neutral rewrites, `docs/edits.md`), edit guard | Built and tested; edits not yet run on a model |
 | One-command compare (`ecosim_compare.py`, `docs/compare.md`): a store and page edits in, a verdict per edit out | Built and tested with a scripted model; **never run on a real model** |
 | Test 2 runner (`ecosim_test2.py`, `docs/test2.md`) | Built and tested; **not run** |
-| OPeRA loader, action mapping, page conversion, replay harness, baselines (Test 1, `docs/test1.md`) | Built and tested; run on the 10 tuning users for prompt development (below). **The scored run on the 44 test users is in progress; no result is reported yet** |
+| OPeRA loader, action mapping, page conversion, replay harness, baselines (Test 1, `docs/test1.md`) | Built and tested. **Test 1 has run and is reported: no model is usable** (`results/test1/report-models.md`, below) |
 | Prompt development and freeze (`docs/prompt-dev.md`, `tools/freeze_prompt.py`, `docs/frozen_prompt.json`) | Done: the prompt and settings are frozen for Test 1 (amendment A7) |
 | Checker tier (a stronger model re-does a sample, `ecosim/evaluation/checker.py`, `docs/checker.md`) | Built and tested; deployed once for a 75-step smoke test, then stopped |
 | Rung-0 go/no-go report generator (`ecosim_report.py`, `docs/report.md`) | Built and tested; nothing to report on yet |
@@ -77,10 +78,11 @@ data builder already found (`docs/training.md`, measured on the 10 tuning users)
 | Training data builder (`ecosim/train/data.py`, `docs/training.md`) | Built; **no model has been trained** |
 | Validation against real people (Phase 7) | Design draft only (`docs/phase7.md`); nothing built, run or bought |
 
-**No pre-registered test has finished.** Test 1's scored run on the 44 test users started on the evening of
-2026-12-22 and has no reported result yet; Test 2 on the mock store has not started. Model spend before that run
-was about $2.79 of the $20 budget: $1.87 of the $2.50 reserve (smoke tests and shopper development runs) and $0.92
-of the $1.00 set aside for prompt development. The only evidence on whether the simulated crowd behaves sensibly is the development
+**Test 1 is reported: no model is usable, and the pre-registered rule says stop and report** (below). No model was
+picked, so Test 2 on the mock store has no model to run with and has not started. What happens next is the owner's
+decision. Model spend by the ledger is about $5.58 of the $20 budget: $1.87 of the $2.50 reserve (smoke tests and
+shopper development runs), $0.92 of the $1.00 for prompt development and $2.79 of the $5.00 for the Test 1 runs.
+The laptop slept during one Test 1 run, so the true GPU bill may be somewhat higher than the ledger. The only evidence on whether the simulated crowd behaves sensibly is the development
 runs below, and they say it does not yet.
 
 What has been measured:
@@ -107,6 +109,23 @@ What has been measured:
   classes, among the simple baselines' 20.0% to 24.1%. That is chance level. By class: scrolls 75.2%, other clicks
   26.1%, purchase clicks 6.6%, leaving 0%, going back 0%. One alternative prompt was tried and was 2.8 points
   worse; three others were never run because the $1.00 allocation ran out.
+- **Test 1, the pre-registered run** (`results/test1/report-models.md`; *OPeRA, 54 Amazon shoppers, research
+  data; step-level prediction under true history*). 44 test users, 1,497 steps, prompt frozen at `ad8245cdb0a0`.
+  **Result: stop and report; no model is usable.**
+
+  | Predictor | Macro recall over six classes | 95% interval |
+  |---|---|---|
+  | Qwen3-30B | 17.2% | 15.7% to 18.8% |
+  | Qwen3-8B | 17.3% | 16.6% to 20.1% |
+  | Baseline: random by frequency | 18.1% | 15.2% to 21.0% |
+  | Baseline: always scroll | 16.7% | |
+  | Baseline: repeat the previous action | 24.9% | 22.5% to 27.8% |
+
+  Neither model beats always-scroll after correction for multiple tests (p = 0.28 and 0.26). The 8B is in effect
+  always-scroll: 99.7% recall on scrolls and almost nothing on any other class. The 30B gets scrolls 75.0% and
+  other clicks 25.2%, purchase clicks 2.9%, and search, leaving and going back 0%. Exact match on the steps where
+  it can be scored is 2.3% and 0.0%. Invalid output was 0.0% and 0.3%, so the models answer in the right format;
+  they pick the wrong action. 73.4% of steps had their page cut by the 8,000-token cap.
 
 ## What this can and can't show yet
 
@@ -246,9 +265,9 @@ cost. Cost measured so far (`results/2.1-smoke.md`, warm server, one H100): $0.0
 48 calls in flight, and $0.00186 with one. Keep at least 16 in flight. A cold start costs about $0.16.
 
 The two pre-registered tests have their own entry points and runbooks: `python ecosim_replay.py {sample,run,score}`
-(`docs/test1.md`) and `python ecosim_test2.py {plan,run}` (`docs/test2.md`). Test 1's pre-registered run is in
-progress; Test 2 has not been run on a model. Neither should be started without the owner's go-ahead: both spend
-from the $20 budget.
+(`docs/test1.md`) and `python ecosim_test2.py {plan,run}` (`docs/test2.md`). Test 1's pre-registered run is done
+and reported; Test 2 has not been run on a model, and Test 1 picked no model for it. Nothing that spends from the
+$20 budget should be started without the owner's go-ahead.
 
 To compare a page with an edited version of it in one command, outside the pre-registered tests, use
 `python ecosim_compare.py --store stores/tamsin-hollow --edit <file> --out <dir> --max-usd <cap>`
